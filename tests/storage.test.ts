@@ -1,8 +1,35 @@
 import { describe, expect, it } from 'vitest';
+import { SqliteAuditLog } from '../packages/application/src/index.js';
 import { DatabaseStore } from '../packages/storage/src/index.js';
 import { createTemporaryDirectory } from '../packages/testkit/src/index.js';
 
 describe('DatabaseStore', () => {
+  it('aggregates recall counts per memory from the audit trail', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(`${fixture.path}/taga.db`);
+    const audit = new SqliteAuditLog(database);
+    const event = (memoryId: string) => ({
+      eventType: 'memory.recalled',
+      actor: 'agent' as const,
+      subjectType: 'memory',
+      subjectId: memoryId,
+      occurredAt: '2026-11-28T00:00:00.000Z',
+      reason: 'memory_search via MCP',
+      payload: {},
+    });
+    await audit.append(event('mem-x'));
+    await audit.append(event('mem-x'));
+    await audit.append(event('mem-y'));
+    await audit.append({ ...event('mem-z'), eventType: 'memory.opened' });
+
+    const counts = database.recallCounts();
+    expect(counts.get('mem-x')).toBe(2);
+    expect(counts.get('mem-y')).toBe(1);
+    expect(counts.has('mem-z')).toBe(false);
+    database.close();
+    await fixture.cleanup();
+  });
+
   it('adopts a stored project when the remote form changes and returns the stable id', async () => {
     const fixture = await createTemporaryDirectory();
     const database = new DatabaseStore(`${fixture.path}/taga.db`);

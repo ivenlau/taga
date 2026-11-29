@@ -64,6 +64,35 @@ describe('M2-06 garden proposals', () => {
     database.close();
     await fixture.cleanup();
   });
+
+  it('proposes unproven recalls only from provided counts, age, and zero feedback', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(join(fixture.path, 'taga.db'));
+    // Memory helper stamps created=now (2026-11-11); the scan clock is 20 days later so the
+    // warm-up window (14 days) has passed.
+    const service = new GardenService(database, { clock: () => new Date('2026-12-01T00:00:00.000Z') });
+    const unproven = memory('unproven-a', 'Frequently recalled rule', 'sha256:u1');
+    const confirmed = parseMemory({ ...memory('confirmed-b', 'Confirmed rule', 'sha256:u2'), usefulCount: 2 });
+    const counts = new Map([['unproven-a', 6], ['confirmed-b', 9]]);
+
+    const report = service.scan([unproven, confirmed], counts);
+    const proposal = report.proposals.find((item) => item.category === 'unproven');
+    expect(proposal).toBeDefined();
+    expect(proposal?.affectedIds).toEqual(['unproven-a']);
+    expect(proposal?.suggestedAction).toBe('mark_stale');
+    expect(proposal?.score).toBe(0.6);
+    expect(report.proposals.some((item) => item.affectedIds.includes('confirmed-b'))).toBe(false);
+
+    // Without counts (legacy callers) the unproven scan never runs.
+    expect(service.scan([unproven, confirmed]).proposals.some((item) => item.category === 'unproven')).toBe(false);
+    // Below the recall floor: no proposal.
+    expect(service.scan([unproven], new Map([['unproven-a', 2]])).proposals.some((item) => item.category === 'unproven')).toBe(false);
+    // Confirming feedback clears the signal even with heavy recall.
+    const verified = parseMemory({ ...unproven, usefulCount: 1 });
+    expect(service.scan([verified], counts).proposals.some((item) => item.category === 'unproven')).toBe(false);
+    database.close();
+    await fixture.cleanup();
+  });
 });
 
 function memory(id: string, title: string, hash: string, expiresAt?: string): Memory {

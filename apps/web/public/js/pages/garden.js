@@ -3,9 +3,9 @@ import { $, PAGER, api, confirmAction, emptyState, esc, listenPage, openMemoryPr
 
 export async function renderGarden() {
   const data = await api('/api/garden');
-  const counts = { duplicate: 0, stale: 0, conflict: 0 };
+  const counts = { duplicate: 0, stale: 0, conflict: 0, unproven: 0 };
   data.proposals.filter((p) => p.status === 'pending').forEach((p) => { counts[p.category] = (counts[p.category] || 0) + 1; });
-  setNavCounts(state.navCounts.review, counts.duplicate + counts.stale + counts.conflict);
+  setNavCounts(state.navCounts.review, counts.duplicate + counts.stale + counts.conflict + counts.unproven);
   const cat = PAGER.gardenCat || 'all';
   const all = data.proposals.filter((p) => cat === 'all' || p.category === cat);
   const glimit = 5;
@@ -27,7 +27,7 @@ export async function renderGarden() {
   pageEl.classList.add('fill');
   pageEl.innerHTML = `
     <div class="row">
-      ${[['all', '全部', data.proposals.length], ['duplicate', '重复 duplicate', counts.duplicate], ['stale', '过期 stale', counts.stale], ['conflict', '冲突 conflict', counts.conflict]]
+      ${[['all', '全部', data.proposals.length], ['duplicate', '重复 duplicate', counts.duplicate], ['stale', '过期 stale', counts.stale], ['conflict', '冲突 conflict', counts.conflict], ['unproven', '未被证实 unproven', counts.unproven]]
       .map(([key, t, n]) => `<span class="chip ${cat === key ? 'on' : ''}" data-garden-cat="${key}">${t} <b>${n}</b></span>`).join('')}
       <div class="spacer"></div>
       <span class="small faint">裁决不会自动执行：LLM 只出建议，接受才走治理服务并写审计</span>
@@ -39,7 +39,7 @@ export async function renderGarden() {
       visible.map((p) => `
       <div class="card">
         <div class="row">
-          <span class="badge ${p.category === 'conflict' ? 'danger' : p.category === 'stale' ? 'warn' : 'info'}">${esc(p.category)}</span>
+          <span class="badge ${p.category === 'conflict' ? 'danger' : p.category === 'stale' || p.category === 'unproven' ? 'warn' : 'info'}" ${p.category === 'unproven' ? 'title="频繁被召回但从未收到确认反馈"' : ''}>${esc(p.category)}</span>
           <span class="badge neutral">${esc(p.status)}</span>
           <span class="mono small faint">建议动作：${esc(p.suggestedAction)}</span>
           <div class="spacer"></div>

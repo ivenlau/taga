@@ -1282,7 +1282,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const { GardenService } = await import('../../../packages/garden/src/index.js');
       const service = new GardenService(database, { clock: now });
       const memories = await new MarkdownMemoryRepository(brainPath).list();
-      const report = service.scanSafe(memories);
+      const report = service.scanSafe(memories, database.recallCounts());
       return { proposals: service.list('pending'), generated: report.proposals.length, unchanged: report.unchanged };
     } finally {
       database.close();

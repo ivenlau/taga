@@ -256,9 +256,21 @@ const NO_PROJECT_CONTEXT = 'no project context: only global and domain memories 
 // verbatim and reworded copies of an existing memory measure 0.013-0.07, a genuinely different
 // lesson on the same topic 0.16-0.24, and unrelated content 0.34+. The close-but-not-verbatim
 // band only counts as a duplicate when the title also agrees, so adjacent new lessons survive.
-const SEMANTIC_DUPLICATE_DISTANCE = 0.15;
+// Duplicate gate, calibrated on live BGE-M3 distances: a reworded copy of an existing memory
+// measures 0.01-0.07 with agreeing title tokens; a genuinely new lesson on the same subject can
+// sit at 0.10-0.24 (live: a release-skip note vs the release procedure measured inside the old
+// 0.15 verbatim band). So an unconditional distance verdict requires a near-identical embedding;
+// anything else must also agree on title tokens before it counts as a duplicate.
+const SEMANTIC_DUPLICATE_DISTANCE = 0.08;
 const SEMANTIC_NEAR_DUPLICATE_DISTANCE = 0.25;
 const DUPLICATE_TITLE_OVERLAP = 0.6;
+// Contradiction screen: same subject (title tokens overlap) plus correction language in the new
+// record, close enough semantically that both are about the same fact. The record still lands as
+// a draft; conflicts_with asks the agent to demote the superseded memory via feedback.
+const CONFLICT_TITLE_OVERLAP = 0.5;
+const CONFLICT_MIN_SHARED_TOKENS = 2;
+const CONFLICT_SEMANTIC_DISTANCE = 0.35;
+const CONFLICT_MARKER_RE = /(不要|别再|不再|避免|禁止|不能用|没法用|改用|换用|弃用|回退|instead of|do not |don't |avoid |never |rather than|revert|deprecated|no longer|regression|有 ?bug)/iu;
 
 const tools: readonly McpTool[] = [
   { name: 'memory_search', version: 'v1', title: 'Search memories', annotations: READ_ONLY, description: 'Search active memories and return the id, title, and start of each matching body. Use it before solving a problem that earlier lessons, procedures, environment facts, or decisions could inform. match_reason explains why each result matched. candidate and draft memories are skipped unless include_draft=true. Zero results means nothing matched this wording, not that nothing was recorded: retry with other keywords or alternates before concluding.' },
@@ -1009,7 +1021,11 @@ export class LiteMcpServer {
       }
       // Structural quality gate: a near-identical active memory is not written again (the
       // instruction to "search first" is enforced server-side instead of relying on the agent).
-      const duplicate = await this.findDuplicate(database, parsed.title, parsed.body, projectId);
+      // A contradiction candidate is judged first: correction language is exactly the signal
+      // that a record is not a reworded copy, so the duplicate gate must not swallow it.
+      const screen = await this.screenExisting(database, parsed.title, parsed.body, projectId);
+      const conflict = this.findConflicting(parsed.title, parsed.body, screen);
+      const duplicate = conflict === undefined ? this.judgeDuplicateFromScreen(parsed.title, screen) : undefined;
       if (duplicate !== undefined) {
         await new SqliteAuditLog(database).append({
           eventType: 'memory.record_deduplicated',
@@ -1076,11 +1092,18 @@ export class LiteMcpServer {
           candidate_id: saved.id,
           status: saved.status,
           review_command: `taga review --memory=${saved.id}`,
-          hint: `recorded as ${saved.status}: it is recalled only after \`taga review\` (or consolidation) activates it`,
+          ...(conflict === undefined ? {} : {
+            conflicts_with: conflict,
+            hint: `recorded as ${saved.status}: it is recalled only after \`taga review\` (or consolidation) activates it. A similar memory states a different conclusion: if this record supersedes it, call memory_feedback(memory_id="${conflict.memory_id}", kind="conflict", note=<what is now correct>); if both hold in different contexts, keep both and ignore this hint.`,
+          }),
+          ...(conflict === undefined ? { hint: `recorded as ${saved.status}: it is recalled only after \`taga review\` (or consolidation) activates it` } : {}),
         },
         degraded: false,
-        warnings: parsed.requested_status === 'active' ? ["'active' is not available through memory_record; recorded as draft for review"] : [],
-        next_actions: [],
+        warnings: [
+          ...(parsed.requested_status === 'active' ? ["'active' is not available through memory_record; recorded as draft for review"] : []),
+          ...(conflict === undefined ? [] : [`possible conflicting memory: "${conflict.title.slice(0, 60)}" states a different conclusion on the same subject`]),
+        ],
+        next_actions: conflict === undefined ? [] : [{ tool: 'memory_feedback', memory_id: conflict.memory_id, kind: 'conflict' }],
       };
     } finally {
       database.close();
@@ -1139,7 +1162,37 @@ export class LiteMcpServer {
    * judged by semantic distance when available, otherwise by structural lexical match plus
    * title-token overlap.
    */
-  private async findDuplicate(database: DatabaseStore, title: string, body: string, projectId?: string): Promise<{ id: string; title: string; status: string } | undefined> {
+  private judgeDuplicateFromScreen(title: string, screen: { readonly best?: HybridRecallCandidate | RecallCandidate; readonly semanticAvailable: boolean; readonly distance?: number }): { id: string; title: string; status: string } | undefined {
+    const best = screen.best;
+    if (best === undefined) return undefined;
+    const overlap = titleTokenOverlap(title, best.memory.title);
+    if (screen.semanticAvailable && screen.distance !== undefined) {
+      const verbatim = screen.distance <= SEMANTIC_DUPLICATE_DISTANCE
+        || screen.distance <= SEMANTIC_NEAR_DUPLICATE_DISTANCE && overlap >= DUPLICATE_TITLE_OVERLAP;
+      return verbatim ? { id: best.memory.id, title: best.memory.title, status: best.memory.status } : undefined;
+    }
+    const structural = best.matchReason.includes('match:phrase') || best.matchReason.includes('match:strict');
+    return structural && overlap >= DUPLICATE_TITLE_OVERLAP ? { id: best.memory.id, title: best.memory.title, status: best.memory.status } : undefined;
+  }
+
+  /**
+   * Contradiction screen: a different lesson on the same subject that carries correction
+   * language. Unlike duplicates these records are allowed through — the draft plus a
+   * conflicts_with pointer lets the agent demote the superseded memory via feedback.
+   */
+  private findConflicting(title: string, body: string, screen: { readonly best?: HybridRecallCandidate | RecallCandidate; readonly semanticAvailable: boolean; readonly distance?: number }): { readonly memory_id: string; readonly title: string; readonly status: string } | undefined {
+    const best = screen.best;
+    if (best === undefined) return undefined;
+    const overlap = titleTokenOverlap(title, best.memory.title);
+    const shared = sharedTitleTokens(title, best.memory.title);
+    if (overlap < CONFLICT_TITLE_OVERLAP || shared < CONFLICT_MIN_SHARED_TOKENS) return undefined;
+    if (!CONFLICT_MARKER_RE.test(`${title}\n${body}`)) return undefined;
+    if (screen.semanticAvailable && screen.distance !== undefined && screen.distance > CONFLICT_SEMANTIC_DISTANCE) return undefined;
+    return { memory_id: best.memory.id, title: best.memory.title, status: best.memory.status };
+  }
+
+  /** One hybrid retrieval shared by the duplicate gate and the contradiction screen. */
+  private async screenExisting(database: DatabaseStore, title: string, body: string, projectId?: string): Promise<{ readonly best?: HybridRecallCandidate | RecallCandidate; readonly semanticAvailable: boolean; readonly distance?: number }> {
     const provider = new FtsRetrievalProvider(database);
     const semantic = this.config.retrieval.semantic.mode === 'on' ? this.semanticRetriever(database) : undefined;
     const result = await provider.searchHybrid({
@@ -1148,17 +1201,11 @@ export class LiteMcpServer {
       ...(projectId === undefined ? {} : { scope: { kind: 'project' as const, id: projectId } }),
     }, semantic);
     const best = result.items[0];
-    if (best === undefined) return undefined;
-    if (result.semanticAvailable && best.semanticScore !== undefined) {
-      const distance = Math.max(0, 1 / best.semanticScore - 1);
-      const overlap = titleTokenOverlap(title, best.memory.title);
-      const verbatim = distance <= SEMANTIC_DUPLICATE_DISTANCE
-        || distance <= SEMANTIC_NEAR_DUPLICATE_DISTANCE && overlap >= DUPLICATE_TITLE_OVERLAP;
-      return verbatim ? { id: best.memory.id, title: best.memory.title, status: best.memory.status } : undefined;
-    }
-    const overlap = titleTokenOverlap(title, best.memory.title);
-    const structural = best.matchReason.includes('match:phrase') || best.matchReason.includes('match:strict');
-    return structural && overlap >= DUPLICATE_TITLE_OVERLAP ? { id: best.memory.id, title: best.memory.title, status: best.memory.status } : undefined;
+    if (best === undefined) return { semanticAvailable: result.semanticAvailable };
+    const distance = result.semanticAvailable && best.semanticScore !== undefined
+      ? Math.max(0, 1 / best.semanticScore - 1)
+      : undefined;
+    return { best, semanticAvailable: result.semanticAvailable, ...(distance !== undefined ? { distance } : {}) };
   }
 
   private async readMemoryFiles(): Promise<MemoryFile[]> {
@@ -1293,13 +1340,19 @@ function clipBody(text: string, maxChars: number): { readonly text: string; read
 
 /** Share of the record's title tokens that also appear in the existing title; 1 = same tokens. */
 function titleTokenOverlap(recordTitle: string, existingTitle: string): number {
-  const tokenize = (value: string): Set<string> => new Set(value.normalize('NFKC').toLocaleLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((token) => token.length > 1));
-  const record = tokenize(recordTitle);
-  if (record.size === 0) return 0;
-  const existing = tokenize(existingTitle);
+  return sharedTitleTokens(recordTitle, existingTitle) / Math.max(1, tokenizeTitle(recordTitle).size);
+}
+
+function sharedTitleTokens(recordTitle: string, existingTitle: string): number {
+  const record = tokenizeTitle(recordTitle);
+  const existing = tokenizeTitle(existingTitle);
   let shared = 0;
   for (const token of record) if (existing.has(token)) shared += 1;
-  return shared / record.size;
+  return shared;
+}
+
+function tokenizeTitle(value: string): Set<string> {
+  return new Set(value.normalize('NFKC').toLocaleLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((token) => token.length > 1));
 }
 
 function zeroResultHint(hybrid: boolean): string {

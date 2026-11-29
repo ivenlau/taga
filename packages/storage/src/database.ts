@@ -586,6 +586,15 @@ export class DatabaseStore {
       );
   }
 
+  /** Recall event counts per memory id, aggregated from the audit trail. Powers the
+   * usage-driven lifecycle (garden unproven-recall proposals) without writing during search. */
+  recallCounts(): ReadonlyMap<string, number> {
+    const rows = this.database
+      .prepare("SELECT subject_id AS id, COUNT(*) AS n FROM audit_events WHERE event_type = 'memory.recalled' AND subject_type = 'memory' GROUP BY subject_id")
+      .all() as Array<{ id: string; n: number }>;
+    return new Map(rows.map((row) => [row.id, row.n]));
+  }
+
   listAuditEvents(): readonly StoredAuditEvent[] {
     return this.database
       .prepare('SELECT id, event_type, actor, actor_id, subject_type, subject_id, event_hash, prev_hash, payload, occurred_at FROM audit_events ORDER BY rowid')

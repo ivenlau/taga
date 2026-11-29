@@ -51,11 +51,26 @@ export async function runConsolidationScan(
   const audit = new SqliteAuditLog(database);
   const repository = new MarkdownMemoryRepository(brainPath);
   const records = await repository.records();
+  const garden = new GardenService(database);
+  // Recall-health scan runs regardless of the draft backlog: active memories that keep getting
+  // recalled without ever receiving confirming feedback are proposed for review.
+  const recallReport = garden.scanSafe(records.map(({ memory }) => memory), database.recallCounts());
+  for (const warning of recallReport.warnings) {
+    await audit.append({
+      eventType: 'garden.scan_degraded',
+      actor: 'daemon',
+      actorId: 'consolidation',
+      subjectType: 'garden',
+      subjectId: 'unproven-recall-scan',
+      occurredAt: new Date().toISOString(),
+      reason: warning,
+      payload: {},
+    });
+  }
   const drafts = records.filter((record) => record.memory.status === 'draft' && record.memory.visibility !== 'excluded');
   if (drafts.length === 0) return;
 
   const dedup = await semanticDedupVerdicts(brainPath, database, config, semanticModelPath, records, drafts);
-  const garden = new GardenService(database);
   const policy = new ProactivePolicyService(audit, consolidationPolicy(config));
   const governance = new GovernanceService(repository, audit);
   let failures = 0;

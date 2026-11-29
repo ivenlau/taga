@@ -19,6 +19,13 @@ export interface SearchInput {
 
 export const DRAFT_RECALL_PENALTY = 0.5;
 
+// Adoption signal in the ranking score: memories confirmed useful rank higher, memories
+// repeatedly marked not_useful sink. Log-compressed so old favourites cannot dominate,
+// floored so a heavily penalized memory stays findable rather than vanishing.
+const ADOPTION_USEFUL_WEIGHT = 0.15;
+const ADOPTION_NOT_USEFUL_WEIGHT = 0.25;
+const ADOPTION_FLOOR = 0.25;
+
 const MAX_QUERY_ALTERNATES = 6;
 
 export interface RecallCandidate {
@@ -184,6 +191,10 @@ export class FtsRetrievalProvider {
       score: item.score,
       matchReason: item.matchReason,
     }));
+    // The lexical branch applies the query's time range to its own scores; semantic candidates
+    // get the same bias here, otherwise a time-scoped query ignores memory freshness on the
+    // semantic side.
+    const timeRange = buildLexicalQueryPlan(input.query, input.now).timeRange;
     if (semantic === undefined) {
       return {
         items: lexical.map((item) => ({ ...item, relevance: item.score, source: 'fts5' as const })),
@@ -195,8 +206,9 @@ export class FtsRetrievalProvider {
       const semanticResults = await semantic.search(input);
       const filtered = semanticResults.filter((item) => isRecallable(item.memory, input.scope, input));
       const fused = fuseRankedResults(lexical, filtered, { includeDraft: input.includeDraft === true });
+      const boosted = applySemanticTimeBoost(fused, timeRange);
       return {
-        items: fused.slice(0, input.limit ?? 10),
+        items: boosted.slice(0, input.limit ?? 10),
         degraded: false,
         semanticAvailable: true,
       };
@@ -436,9 +448,11 @@ function fuseLexicalBranches(branches: readonly LexicalBranch[], input: SearchIn
       const type = plan.memoryTypeHint === undefined || item.memory.type === plan.memoryTypeHint ? 1.12 : 0.94;
       const draftRecall = item.memory.status === 'draft';
       const draftPenalty = draftRecall ? DRAFT_RECALL_PENALTY : 1;
-      const score = item.relevance * scopeWeight(scope) * item.memory.confidence * sourceTrustWeight(item.memory.sourceTrust) * temporal * type * draftPenalty;
+      const adoption = adoptionFactor(item.memory);
+      const score = item.relevance * scopeWeight(scope) * item.memory.confidence * sourceTrustWeight(item.memory.sourceTrust) * temporal * type * draftPenalty * adoption;
       const reasons = [...item.reasons, `scope:${scope.kind}`, draftRecall ? 'status:draft:unverified' : `status:${item.memory.status}`, 'rank:rrf'];
       reasons.push(...proofReasons(item.memory));
+      if (adoptionReason(adoption) !== undefined) reasons.push(adoptionReason(adoption) as string);
       if (plan.memoryTypeHint !== undefined) reasons.push(`type:${item.memory.type === plan.memoryTypeHint ? 'match' : 'mismatch'}`);
       if (plan.timeRange !== undefined) reasons.push(`time:${temporal > 1 ? 'match' : 'outside'}`);
       return { memory: item.memory, score, matchReason: reasons, source: 'fts5' as const };
@@ -453,10 +467,44 @@ function proofReasons(entry: MemoryIndexEntry): readonly string[] {
   return reasons;
 }
 
+/** Multiplier from useful/not_useful feedback; 1 when the memory has no adoption signal yet. */
+function adoptionFactor(entry: MemoryIndexEntry): number {
+  const useful = entry.usefulCount ?? 0;
+  const notUseful = entry.notUsefulCount ?? 0;
+  if (useful === 0 && notUseful === 0) return 1;
+  return Math.max(ADOPTION_FLOOR, 1 + ADOPTION_USEFUL_WEIGHT * Math.log1p(useful) - ADOPTION_NOT_USEFUL_WEIGHT * Math.log1p(notUseful));
+}
+
+function adoptionReason(factor: number): string | undefined {
+  return Math.abs(factor - 1) <= 0.01 ? undefined : `proof:adoption:${factor.toFixed(2)}`;
+}
+
 function timeBoost(updatedAt: string, range: LexicalPlan['timeRange']): number {
   if (range === undefined) return 1;
   const timestamp = Date.parse(updatedAt);
   return Number.isFinite(timestamp) && timestamp >= range.start && timestamp < range.end ? 1.18 : 0.9;
+}
+
+/**
+ * Applies the query's time range to hybrid candidates that carry no lexical time signal of
+ * their own (pure semantic hits). Lexical-containing hits were already boosted inside the
+ * lexical branch, so they pass through untouched to avoid double-counting freshness.
+ */
+function applySemanticTimeBoost(items: readonly HybridRecallCandidate[], range: LexicalPlan['timeRange']): readonly HybridRecallCandidate[] {
+  if (range === undefined) return items;
+  return items
+    .map((item) => {
+      if (item.matchReason.some((reason) => reason.startsWith('time:'))) return item;
+      const boost = timeBoost(item.memory.updatedAt, range);
+      if (boost === 1) return item;
+      return {
+        ...item,
+        score: item.score * boost,
+        relevance: item.relevance * boost,
+        matchReason: [...item.matchReason, `time:${boost > 1 ? 'match' : 'outside'}`],
+      };
+    })
+    .sort((left, right) => right.relevance - left.relevance || left.memory.id.localeCompare(right.memory.id));
 }
 
 function toIndexEntry(memory: Memory, body: string): MemoryIndexEntry {
@@ -587,10 +635,12 @@ function fuseRankedResults(
     .map((item) => {
       const draftRecall = options.includeDraft === true && item.memory.status === 'draft';
       const draftPenalty = draftRecall ? DRAFT_RECALL_PENALTY : 1;
+      const adoption = adoptionFactor(item.memory);
       const relevance = (lexicalWeight * (item.lexicalRank === undefined ? 0 : 1 / (60 + item.lexicalRank))
-        + semanticWeight * (item.semanticRank === undefined ? 0 : 1 / (60 + item.semanticRank))) * draftPenalty;
+        + semanticWeight * (item.semanticRank === undefined ? 0 : 1 / (60 + item.semanticRank))) * draftPenalty * adoption;
       const reasons = draftRecall && item.lexicalRank === undefined ? [...item.reasons, 'status:draft:unverified'] : item.reasons;
       reasons.push(...proofReasons(item.memory));
+      if (adoptionReason(adoption) !== undefined) reasons.push(adoptionReason(adoption) as string);
       return {
         memory: item.memory,
         score: relevance,

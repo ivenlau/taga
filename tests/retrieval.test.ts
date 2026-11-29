@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateOfflineRetrieval, FtsRetrievalProvider } from '../packages/retrieval/src/index.js';
-import { DatabaseStore } from '../packages/storage/src/index.js';
+import { evaluateOfflineRetrieval, FtsRetrievalProvider, type SemanticRetriever } from '../packages/retrieval/src/index.js';
+import { DatabaseStore, type MemoryIndexEntry } from '../packages/storage/src/index.js';
 import { createTemporaryDirectory } from '../packages/testkit/src/index.js';
 import type { Memory } from '../packages/domain/src/index.js';
 
@@ -45,6 +45,50 @@ describe('FTS retrieval', () => {
     const results = provider.search({ query: 'retry', scope: { kind: 'project', id: 'project-1' } });
     expect(results.map((result) => result.memory.id)).toEqual(['project', 'global']);
     expect(results[0]?.matchReason).toContain('scope:project');
+
+    database.close();
+    await fixture.cleanup();
+  });
+
+  it('ranks adoption signal: useful feedback lifts a memory and not_useful sinks it', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(`${fixture.path}/taga.db`);
+    const provider = new FtsRetrievalProvider(database);
+    // Identical text and confidence; ids would order penalized first and useful last without adoption.
+    provider.upsert({ ...createMemory('mem-a-penalized', { kind: 'project', id: 'project-1' }), notUsefulCount: 3 }, 'retry guidance');
+    provider.upsert(createMemory('mem-m-plain', { kind: 'project', id: 'project-1' }), 'retry guidance');
+    provider.upsert({ ...createMemory('mem-z-useful', { kind: 'project', id: 'project-1' }), usefulCount: 5 }, 'retry guidance');
+
+    const results = provider.search({ query: 'retry', scope: { kind: 'project', id: 'project-1' } });
+    expect(results.map((result) => result.memory.id)).toEqual(['mem-z-useful', 'mem-m-plain', 'mem-a-penalized']);
+    expect(results[0]?.matchReason.some((reason) => reason.startsWith('proof:adoption:1.'))).toBe(true);
+    expect(results[2]?.matchReason.some((reason) => reason.startsWith('proof:adoption:0.'))).toBe(true);
+
+    database.close();
+    await fixture.cleanup();
+  });
+
+  it('applies the query time range to semantic-only candidates in hybrid recall', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(`${fixture.path}/taga.db`);
+    const provider = new FtsRetrievalProvider(database);
+    // No lexical token overlap with the query below, so both hits are pure semantic candidates.
+    provider.upsert({ ...createMemory('memory-fresh', { kind: 'project', id: 'project-1' }), updated: '2026-11-18T00:00:00.000Z' }, 'WAL 并发配置要点');
+    provider.upsert({ ...createMemory('memory-stale', { kind: 'project', id: 'project-1' }), updated: '2026-08-01T00:00:00.000Z' }, 'WAL 并发配置要点');
+    const semantic: SemanticRetriever = {
+      search: () => Promise.resolve([
+        // The semantic retriever ranks the out-of-window memory first…
+        { memory: provider.get("memory-stale") as MemoryIndexEntry, score: 0.9 },
+        { memory: provider.get("memory-fresh") as MemoryIndexEntry, score: 0.85 },
+      ]),
+    };
+
+    const boosted = await provider.searchHybrid({ query: '上周 修复经验', now: '2026-11-25T00:00:00.000Z', scope: { kind: 'project', id: 'project-1' }, limit: 5 }, semantic);
+    expect(boosted.semanticAvailable).toBe(true);
+    // …and the time range flips the order: in-window first, out-of-window last.
+    expect(boosted.items.map((item) => item.memory.id)).toEqual(['memory-fresh', 'memory-stale']);
+    expect(boosted.items[0]?.matchReason).toContain('time:match');
+    expect(boosted.items[1]?.matchReason).toContain('time:outside');
 
     database.close();
     await fixture.cleanup();

@@ -8,7 +8,7 @@ import {
 import type { Memory } from '../../domain/src/index.js';
 import type { DatabaseStore } from '../../storage/src/index.js';
 
-export type GardenCategory = 'duplicate' | 'stale' | 'conflict';
+export type GardenCategory = 'duplicate' | 'stale' | 'conflict' | 'unproven';
 export type GardenProposalStatus = 'pending' | 'accepted' | 'rejected' | 'ignored';
 export type GardenAction = 'mark_stale' | 'review_duplicate' | 'review_conflict' | 'supersede';
 
@@ -47,6 +47,9 @@ export interface GardenOptions {
   readonly clock?: () => Date;
   readonly staleAfterMs?: number;
   readonly thresholds?: Partial<Record<GardenCategory, number>>;
+  /** Usage-driven lifecycle: memories recalled at least minRecalls times without any
+   * confirming feedback after minAgeDays are proposed for review. */
+  readonly unproven?: { readonly minRecalls?: number; readonly minAgeDays?: number };
 }
 
 export interface GardenReviewOptions {
@@ -62,6 +65,7 @@ export class GardenService {
   private readonly clock: () => Date;
   private readonly staleAfterMs: number;
   private readonly thresholds: Record<GardenCategory, number>;
+  private readonly unprovenMinAgeMs: number;
 
   constructor(
     private readonly database: DatabaseStore,
@@ -69,19 +73,22 @@ export class GardenService {
   ) {
     this.clock = options.clock ?? (() => new Date());
     this.staleAfterMs = options.staleAfterMs ?? 90 * 24 * 60 * 60 * 1000;
+    this.unprovenMinAgeMs = (options.unproven?.minAgeDays ?? 14) * 24 * 60 * 60 * 1000;
     this.thresholds = {
       duplicate: options.thresholds?.duplicate ?? 0.95,
       stale: options.thresholds?.stale ?? 0.8,
       conflict: options.thresholds?.conflict ?? 0.75,
+      unproven: options.thresholds?.unproven ?? 5,
     };
   }
 
-  scan(memories: readonly Memory[]): GardenRunReport {
+  scan(memories: readonly Memory[], recallCounts?: ReadonlyMap<string, number>): GardenRunReport {
     const visible = memories.filter((memory) => memory.status !== 'forgotten' && memory.visibility !== 'excluded');
     const candidates = [
       ...duplicateProposals(visible, this.thresholds.duplicate, this.clock()),
       ...staleProposals(visible, this.thresholds.stale, this.clock(), this.staleAfterMs),
       ...conflictProposals(visible, this.thresholds.conflict, this.clock()),
+      ...(recallCounts === undefined ? [] : unprovenProposals(visible, recallCounts, this.thresholds.unproven, this.unprovenMinAgeMs, this.clock())),
     ];
     const proposals: GardenProposal[] = [];
     let unchanged = 0;
@@ -97,9 +104,9 @@ export class GardenService {
     return { proposals, unchanged, degraded: false, warnings: [] };
   }
 
-  scanSafe(memories: readonly Memory[]): GardenRunReport {
+  scanSafe(memories: readonly Memory[], recallCounts?: ReadonlyMap<string, number>): GardenRunReport {
     try {
-      return this.scan(memories);
+      return this.scan(memories, recallCounts);
     } catch (error) {
       return { proposals: [], unchanged: 0, degraded: true, warnings: [errorMessage(error)] };
     }
@@ -269,6 +276,33 @@ function conflictProposals(memories: readonly Memory[], threshold: number, now: 
   });
 }
 
+/**
+ * Usage-driven lifecycle: an active memory that keeps getting recalled but has never received
+ * any confirming feedback (useful / verified / not_useful) after the warm-up window is likely
+ * wrong, stale, or badly titled — propose a review instead of silently trusting it.
+ */
+function unprovenProposals(memories: readonly Memory[], recallCounts: ReadonlyMap<string, number>, minRecalls: number, minAgeMs: number, now: Date): GardenProposal[] {
+  return memories
+    .filter((memory) => memory.status === 'active')
+    .filter((memory) => memory.usefulCount === 0 && memory.notUsefulCount === 0 && (memory.lastVerified === undefined || memory.lastVerified === null))
+    .filter((memory) => now.getTime() - Date.parse(memory.created) >= minAgeMs)
+    .flatMap((memory) => {
+      const recalls = recallCounts.get(memory.id) ?? 0;
+      if (recalls < minRecalls) return [];
+      return [proposal({
+        category: 'unproven',
+        affectedIds: [memory.id],
+        evidence: evidenceFor([memory]),
+        score: Math.min(1, recalls / (minRecalls * 2)),
+        threshold: minRecalls,
+        // The reason stays count-free so the proposal fingerprint is stable across scans.
+        reason: 'memory is recalled regularly but has never received any confirming feedback',
+        suggestedAction: 'mark_stale',
+        now,
+      })];
+    });
+}
+
 function proposal(input: {
   readonly category: GardenCategory;
   readonly affectedIds: readonly string[];
@@ -339,7 +373,7 @@ function normalize(value: string): string {
 }
 
 function parseProposal(value: unknown): GardenProposal {
-  if (!isRecord(value) || value.schemaVersion !== 1 || typeof value.id !== 'string' || !['duplicate', 'stale', 'conflict'].includes(String(value.category)) || !Array.isArray(value.affectedIds) || !isRecord(value.evidence) || typeof value.score !== 'number' || typeof value.threshold !== 'number' || typeof value.reason !== 'string' || !['mark_stale', 'review_duplicate', 'review_conflict', 'supersede'].includes(String(value.suggestedAction)) || typeof value.fingerprint !== 'string' || !['pending', 'accepted', 'rejected', 'ignored'].includes(String(value.status)) || typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') {
+  if (!isRecord(value) || value.schemaVersion !== 1 || typeof value.id !== 'string' || !['duplicate', 'stale', 'conflict', 'unproven'].includes(String(value.category)) || !Array.isArray(value.affectedIds) || !isRecord(value.evidence) || typeof value.score !== 'number' || typeof value.threshold !== 'number' || typeof value.reason !== 'string' || !['mark_stale', 'review_duplicate', 'review_conflict', 'supersede'].includes(String(value.suggestedAction)) || typeof value.fingerprint !== 'string' || !['pending', 'accepted', 'rejected', 'ignored'].includes(String(value.status)) || typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') {
     throw new Error('garden proposal is invalid');
   }
   const evidence: GardenEvidence = {

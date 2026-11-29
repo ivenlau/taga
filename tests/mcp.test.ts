@@ -268,6 +268,29 @@ describe('MCP agent-facing contract', () => {
     await fixture.cleanup();
   }, 20_000);
 
+  it('flags a probable contradiction instead of silently co-storing both conclusions', async () => {
+    const fixture = await createTemporaryDirectory();
+    const wal: Memory = { ...memory(), id: 'mem-wal', title: 'SQLite WAL 解决并发锁竞争', summary: 'Enable WAL to reduce contention.' };
+    await seed(fixture.path, [{ memory: wal, body: 'Enable WAL mode to reduce lock contention under concurrent writes.' }]);
+    const server = new LiteMcpServer(fixture.path);
+    const contradicting = toolResult(await call(server, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_record', arguments: {
+      type: 'lessons', title: 'SQLite WAL 在此版本有并发 bug', body: 'WAL caused write regressions in this build; avoid WAL and use busy_timeout instead.', requested_status: 'draft', actor: 'agent', sources: [{ kind: 'test', locator: 'fixture' }],
+    } } }));
+    expect(contradicting.isError).toBe(false);
+    expect(contradicting.payload.data.status).toBe('draft');
+    expect(contradicting.payload.data.conflicts_with).toMatchObject({ memory_id: 'mem-wal', status: 'active' });
+    expect(contradicting.payload.warnings.some((warning) => warning.includes('possible conflicting memory'))).toBe(true);
+    expect(contradicting.payload.next_actions).toEqual([{ tool: 'memory_feedback', memory_id: 'mem-wal', kind: 'conflict' }]);
+
+    // Same topic, additive fact, no correction language: no contradiction is flagged.
+    const additive = toolResult(await call(server, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_record', arguments: {
+      type: 'environment', title: 'SQLite WAL 的 busy_timeout 默认调优', body: 'Tune the busy_timeout default when WAL mode is enabled for concurrent writers.', requested_status: 'draft', actor: 'agent', sources: [{ kind: 'test', locator: 'fixture' }],
+    } } }));
+    expect(additive.payload.data.conflicts_with).toBeUndefined();
+    expect(additive.payload.next_actions).toEqual([]);
+    await fixture.cleanup();
+  }, 20_000);
+
   it('refuses a near-identical record against an active memory and points at memory_feedback', async () => {
     const fixture = await createTemporaryDirectory();
     await seed(fixture.path, [{ memory: memory(), body: 'retry body' }]);
