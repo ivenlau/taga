@@ -264,6 +264,30 @@ describe('web workbench API', () => {
     expect((audit.data as { items: unknown[] }).items.length).toBeGreaterThan(0);
   });
 
+  it('creates and removes custom domain packs with audit records', async () => {
+    const created = await call('/api/packs', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'teaching', title: 'Teaching', defaultMemoryType: 'procedures', sourceKinds: ['file', 'url'], contextSection: 'Teaching procedures' }),
+    });
+    expect(created.status).toBe(200);
+    const items = (created.data as { items: { id: string; custom: boolean; enabled: boolean }[] }).items;
+    expect(items.find((item) => item.id === 'teaching')).toMatchObject({ custom: true, enabled: false });
+    const invalid = await call('/api/packs', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'Bad Id', title: 'x', defaultMemoryType: 'lessons', sourceKinds: ['file'], contextSection: 'x' }),
+    });
+    expect(invalid.status).toBe(400);
+    const denied = await call('/api/packs/writing/remove', { method: 'POST', body: '{}' });
+    expect(denied.status).toBe(400);
+    const removed = await call('/api/packs/teaching/remove', { method: 'POST', body: '{}' });
+    expect(removed.status).toBe(200);
+    expect((removed.data as { items: { id: string }[] }).items.some((item) => item.id === 'teaching')).toBe(false);
+    const audit = await call('/api/audit?eventType=pack');
+    const events = (audit.data as { items: { eventType: string }[] }).items.map((item) => item.eventType);
+    expect(events).toContain('pack.create');
+    expect(events).toContain('pack.remove');
+  });
+
   it('returns related memories on detail', async () => {
     const memory = await createDraft();
     const detail = await call(`/api/memories/${memory.id as string}`);

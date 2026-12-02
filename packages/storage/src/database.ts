@@ -169,6 +169,10 @@ export class DatabaseStore {
     return row?.value ?? null;
   }
 
+  deleteMetadata(key: string): void {
+    this.database.prepare('DELETE FROM metadata WHERE key = ?').run(key);
+  }
+
   listMetadata(prefix?: string): readonly { key: string; value: string }[] {
     const rows = prefix === undefined
       ? this.database.prepare('SELECT key, value FROM metadata ORDER BY key').all()

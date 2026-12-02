@@ -11,7 +11,12 @@ import {
 import { normalizeEvidence } from '../../redaction/src/index.js';
 import type { DatabaseStore } from '../../storage/src/index.js';
 
-export type DomainPackId = 'writing' | 'research' | 'office';
+export type DomainPackId = string;
+
+const SOURCE_REF_KINDS: readonly string[] = ['file', 'line', 'symbol', 'url', 'commit', 'test', 'tool_call'];
+const MEMORY_TYPES: readonly string[] = ['preferences', 'environment', 'procedures', 'lessons', 'projects'];
+const CUSTOM_PACK_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const CUSTOM_DEF_PREFIX = 'domain-pack:def:';
 
 export interface DomainPackDefinition {
   readonly id: DomainPackId;
@@ -20,6 +25,14 @@ export interface DomainPackDefinition {
   readonly sourceKinds: readonly SourceRef['kind'][];
   readonly contextSection: string;
   readonly privacyDefault: 'private';
+}
+
+export interface DomainPackDefinitionInput {
+  readonly id: string;
+  readonly title: string;
+  readonly defaultMemoryType: string;
+  readonly sourceKinds: readonly string[];
+  readonly contextSection: string;
 }
 
 export interface DomainPackRecordInput {
@@ -97,8 +110,43 @@ export class DomainPackService {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  list(): readonly (DomainPackDefinition & { readonly enabled: boolean })[] {
-    return this.registry.all().map((pack) => ({ ...pack, enabled: this.isEnabled(pack.id) }));
+  list(): readonly (DomainPackDefinition & { readonly enabled: boolean; readonly custom: boolean })[] {
+    return [
+      ...this.registry.all().map((pack) => ({ ...pack, enabled: this.isEnabled(pack.id), custom: false })),
+      ...this.customDefinitions().map((pack) => ({ ...pack, enabled: this.isEnabled(pack.id), custom: true })),
+    ];
+  }
+
+  addDefinition(input: DomainPackDefinitionInput): DomainPackDefinition {
+    const id = input.id.trim();
+    if (!CUSTOM_PACK_ID_RE.test(id)) throw new Error(`invalid domain pack id: ${input.id} (expected lowercase kebab-case)`);
+    if (this.findDefinition(id) !== null) throw new Error(`domain pack already exists: ${id}`);
+    const title = input.title.trim();
+    if (title.length === 0) throw new Error('title is required');
+    const contextSection = input.contextSection.trim();
+    if (contextSection.length === 0) throw new Error('context section is required');
+    if (!MEMORY_TYPES.includes(input.defaultMemoryType)) throw new Error(`invalid default memory type: ${input.defaultMemoryType}`);
+    const sourceKinds = input.sourceKinds.map((kind) => kind.trim()).filter((kind) => kind.length > 0);
+    if (sourceKinds.length === 0) throw new Error('at least one source kind is required');
+    for (const kind of sourceKinds) {
+      if (!SOURCE_REF_KINDS.includes(kind)) throw new Error(`invalid source kind: ${kind}`);
+    }
+    const definition: DomainPackDefinition = {
+      id,
+      title,
+      defaultMemoryType: input.defaultMemoryType as MemoryType,
+      sourceKinds: sourceKinds as SourceRef['kind'][],
+      contextSection,
+      privacyDefault: 'private',
+    };
+    this.database.upsertMetadata(CUSTOM_DEF_PREFIX + id, JSON.stringify(definition));
+    return definition;
+  }
+
+  removeDefinition(packId: DomainPackId): void {
+    if (this.registry.get(packId) !== null) throw new Error(`cannot remove built-in domain pack: ${packId}`);
+    if (this.database.getMetadata(CUSTOM_DEF_PREFIX + packId) === null) throw new Error(`unknown domain pack: ${packId}`);
+    this.database.deleteMetadata(CUSTOM_DEF_PREFIX + packId);
   }
 
   setEnabled(packId: DomainPackId, enabled: boolean): void {
@@ -208,18 +256,44 @@ export class DomainPackService {
   }
 
   contextContributions(): { readonly title: string; readonly content: string; readonly candidateIds: readonly string[] }[] {
-    return this.registry.all()
+    return [...this.registry.all(), ...this.customDefinitions()]
       .map((pack) => this.contextContribution(pack.id))
       .filter((contribution) => contribution !== null);
   }
 
+  private customDefinitions(): readonly DomainPackDefinition[] {
+    return this.database.listMetadata(CUSTOM_DEF_PREFIX)
+      .map((row): DomainPackDefinition | null => {
+        try {
+          const parsed = JSON.parse(row.value) as Partial<DomainPackDefinition>;
+          if (typeof parsed.id !== 'string' || row.key !== CUSTOM_DEF_PREFIX + parsed.id) return null;
+          if (typeof parsed.title !== 'string' || typeof parsed.contextSection !== 'string') return null;
+          if (!MEMORY_TYPES.includes(parsed.defaultMemoryType as string)) return null;
+          const sourceKinds = (Array.isArray(parsed.sourceKinds) ? parsed.sourceKinds : [])
+            .filter((kind): kind is SourceRef['kind'] => typeof kind === 'string' && SOURCE_REF_KINDS.includes(kind));
+          if (sourceKinds.length === 0) return null;
+          return {
+            id: parsed.id,
+            title: parsed.title,
+            defaultMemoryType: parsed.defaultMemoryType as MemoryType,
+            sourceKinds,
+            contextSection: parsed.contextSection,
+            privacyDefault: 'private' as const,
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter((definition): definition is DomainPackDefinition => definition !== null);
+  }
+
+  private findDefinition(packId: DomainPackId): DomainPackDefinition | null {
+    return this.registry.get(packId) ?? this.customDefinitions().find((pack) => pack.id === packId) ?? null;
+  }
+
   private require(packId: string): DomainPackDefinition {
-    const pack = this.registry.get(packId);
+    const pack = this.findDefinition(packId);
     if (pack === null) throw new Error(`unknown domain pack: ${packId}`);
     return pack;
   }
-}
-
-export function isDomainPackId(value: string | undefined): value is DomainPackId {
-  return value !== undefined && ['writing', 'research', 'office'].includes(value);
 }

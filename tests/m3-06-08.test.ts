@@ -161,6 +161,43 @@ describe('M3-08 domain packs', () => {
     database.close();
     await fixture.cleanup();
   });
+
+  it('adds, uses, and removes custom domain packs', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(join(fixture.path, 'taga.db'), { now: () => new Date(timestamp) });
+    const service = new DomainPackService(database, undefined, () => new Date(timestamp));
+    service.addDefinition({ id: 'teaching', title: 'Teaching', defaultMemoryType: 'procedures', sourceKinds: ['file', 'url'], contextSection: 'Teaching procedures' });
+    expect(service.list().find((pack) => pack.id === 'teaching')).toMatchObject({ custom: true, enabled: false });
+    expect(() => service.addDefinition({ id: 'teaching', title: 'Dup', defaultMemoryType: 'lessons', sourceKinds: ['file'], contextSection: 'x' })).toThrow('already exists');
+    expect(() => service.addDefinition({ id: 'writing', title: 'Clash', defaultMemoryType: 'lessons', sourceKinds: ['file'], contextSection: 'x' })).toThrow('already exists');
+    expect(() => service.addDefinition({ id: 'Bad Id', title: 'x', defaultMemoryType: 'lessons', sourceKinds: ['file'], contextSection: 'x' })).toThrow('invalid domain pack id');
+    expect(() => service.addDefinition({ id: 'broken', title: 'x', defaultMemoryType: 'lessons', sourceKinds: ['bad-kind'], contextSection: 'x' })).toThrow('invalid source kind');
+    service.setEnabled('teaching', true);
+    const result = service.record({ packId: 'teaching', raw: 'Start every lesson with a recap.', sourceRef: { kind: 'file', locator: 'lesson-plan.md' } });
+    expect(result.status).toBe('candidate_created');
+    expect(service.contextContribution('teaching')?.candidateIds).toContain(result.candidate?.id);
+    expect(service.record({ packId: 'teaching', raw: 'x', sourceRef: { kind: 'test', locator: 'suite' } }).status).toBe('unavailable');
+    expect(() => service.removeDefinition('writing')).toThrow('built-in');
+    service.removeDefinition('teaching');
+    expect(service.list().map((pack) => pack.id)).not.toContain('teaching');
+    expect(() => service.record({ packId: 'teaching', raw: 'x', sourceRef: { kind: 'file', locator: 'a.md' } })).toThrow('unknown domain pack');
+    database.close();
+    await fixture.cleanup();
+  });
+
+  it('adds and removes custom domain packs through the CLI', async () => {
+    const fixture = await createTemporaryDirectory();
+    const brain = join(fixture.path, 'brain');
+    expect(await runCli(['init', '--yes', '--json', `--brain=${brain}`], { cwd: fixture.path, streams: streams() })).toBe(0);
+    expect(await runCli(['pack', 'add', '--domain=teaching', '--title=Teaching', '--type=procedures', '--sources=file,url', '--context-section=Teaching procedures', '--json', `--brain=${brain}`], { cwd: fixture.path, streams: streams() })).toBe(0);
+    const list = streams();
+    expect(await runCli(['pack', '--domain=teaching', 'ls', '--json', `--brain=${brain}`], { cwd: fixture.path, streams: list })).toBe(0);
+    expect(list.stdout.value).toContain('teaching');
+    expect(await runCli(['pack', 'remove', '--domain=teaching', '--json', `--brain=${brain}`], { cwd: fixture.path, streams: streams() })).toBe(0);
+    const denied = streams();
+    expect(await runCli(['pack', 'remove', '--domain=writing', '--json', `--brain=${brain}`], { cwd: fixture.path, streams: denied })).not.toBe(0);
+    await fixture.cleanup();
+  });
 });
 
 function streams(): { readonly stdout: { value: string; write(chunk: string): void }; readonly stderr: { value: string; write(chunk: string): void } } {

@@ -162,7 +162,9 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     { method: 'POST', segments: ['api', 'knowledge', 'ingest'], handler: (ctx) => knowledgeIngest(ctx) },
     { method: 'GET', segments: ['api', 'sessions'], handler: () => sessions() },
     { method: 'GET', segments: ['api', 'packs'], handler: () => packs() },
+    { method: 'POST', segments: ['api', 'packs'], handler: (ctx) => createPack(ctx) },
     { method: 'POST', segments: ['api', 'packs', ':id', 'toggle'], handler: (ctx) => togglePack(ctx) },
+    { method: 'POST', segments: ['api', 'packs', ':id', 'remove'], handler: (ctx) => removePack(ctx) },
     { method: 'GET', segments: ['api', 'audit'], handler: (ctx) => auditLog(ctx) },
     { method: 'GET', segments: ['api', 'garden'], handler: (ctx) => gardenList(ctx) },
     { method: 'POST', segments: ['api', 'garden', 'scan'], handler: () => gardenScan() },
@@ -752,7 +754,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     const database = openDatabase();
     try {
       const service = new DomainPackService(database, undefined, now);
-      service.setEnabled(ctx.params.id! as Parameters<DomainPackService['setEnabled']>[0], body.enabled);
+      service.setEnabled(ctx.params.id!, body.enabled);
       await new SqliteAuditLog(database).append({
         eventType: 'pack.toggle',
         actor: 'user',
@@ -762,6 +764,67 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
         occurredAt: now().toISOString(),
         reason: body.enabled ? 'domain pack enabled via web workbench' : 'domain pack disabled via web workbench',
         payload: { enabled: body.enabled },
+      });
+      return { items: service.list() };
+    } finally {
+      database.close();
+    }
+  }
+
+  async function createPack(ctx: RouteContext): Promise<unknown> {
+    const body = requireRecord(ctx.body);
+    const sourceKinds = Array.isArray(body.sourceKinds)
+      ? body.sourceKinds.filter((kind): kind is string => typeof kind === 'string')
+      : [];
+    const database = openDatabase();
+    try {
+      const service = new DomainPackService(database, undefined, now);
+      let definition;
+      try {
+        definition = service.addDefinition({
+          id: optionalString(body.id) ?? '',
+          title: optionalString(body.title) ?? '',
+          defaultMemoryType: optionalString(body.defaultMemoryType) ?? '',
+          sourceKinds,
+          contextSection: optionalString(body.contextSection) ?? '',
+        });
+      } catch (error) {
+        throw new HttpError(400, 'INVALID_INPUT', error instanceof Error ? error.message : 'invalid domain pack definition');
+      }
+      await new SqliteAuditLog(database).append({
+        eventType: 'pack.create',
+        actor: 'user',
+        actorId: 'web',
+        subjectType: 'domain-pack',
+        subjectId: definition.id,
+        occurredAt: now().toISOString(),
+        reason: 'domain pack created via web workbench',
+        payload: { title: definition.title, sourceKinds: definition.sourceKinds },
+      });
+      return { items: service.list() };
+    } finally {
+      database.close();
+    }
+  }
+
+  async function removePack(ctx: RouteContext): Promise<unknown> {
+    const database = openDatabase();
+    try {
+      const service = new DomainPackService(database, undefined, now);
+      try {
+        service.removeDefinition(ctx.params.id!);
+      } catch (error) {
+        throw new HttpError(400, 'INVALID_INPUT', error instanceof Error ? error.message : 'invalid domain pack');
+      }
+      await new SqliteAuditLog(database).append({
+        eventType: 'pack.remove',
+        actor: 'user',
+        actorId: 'web',
+        subjectType: 'domain-pack',
+        subjectId: ctx.params.id!,
+        occurredAt: now().toISOString(),
+        reason: 'domain pack removed via web workbench',
+        payload: { id: ctx.params.id! },
       });
       return { items: service.list() };
     } finally {

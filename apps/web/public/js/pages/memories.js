@@ -263,7 +263,7 @@ export async function renderDetail(id) {
             <span class="faint">${esc(r.reason)}${Object.keys(r.payload || {}).length ? ' · ' + esc(JSON.stringify(r.payload).slice(0, 120)) : ''}</span></div></div>`).join('')}
         </div>`}
         </div>
-        <div class="banner info">召回轨迹与 S7 搜索调试、S8 Context Pack 的纳入决策互相印证；完整 trace 可在审计页按 subject 过滤。</div>
+        <div class="banner info">召回轨迹与 S7 搜索调试、S8 上下文拓展包的纳入决策互相印证；完整 trace 可在审计页按 subject 过滤。</div>
       </div>`;
     } else {
       content.innerHTML = `<div class="card list-card" style="flex:1">
@@ -292,7 +292,7 @@ export async function renderDetail(id) {
         const ok = await confirmAction({
           title: '确认遗忘这条记忆？', sub: `${m.id} · ${m.title}`,
           body: '该记忆将标记为 forgotten 并退出所有默认召回；Markdown 归档保留，审计事件完整记录。此操作需要输入式确认。',
-          impact: [`status：${m.status} → forgotten`, '退出 Context Pack 与搜索召回', '审计新增 lifecycle.forget（actor=web）', 'Markdown 归档保留，可追溯'],
+          impact: [`status：${m.status} → forgotten`, '退出上下文拓展包与搜索召回', '审计新增 lifecycle.forget（actor=web）', 'Markdown 归档保留，可追溯'],
           confirmLabel: '确认遗忘', danger: true, typed: 'FORGET',
         });
         if (!ok) return;

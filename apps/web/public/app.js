@@ -20,7 +20,7 @@ export const PAGES = {
   candidates: { title: '知识候选', crumb: 'brain / 蒸馏与反思 / 候选', render: renderCandidates },
   garden: { title: '记忆花园', crumb: 'brain / 治理 / 花园', render: renderGarden },
   search: { title: '搜索与召回调试', crumb: 'brain / 检索 / 调试', render: renderSearch },
-  context: { title: 'Context Pack', crumb: 'brain / 会话 / context pack', render: renderContext },
+  context: { title: '上下文拓展包', crumb: 'brain / 会话 / 上下文拓展包', render: renderContext },
   audit: { title: '审计与时间线', crumb: 'brain / 审计', render: renderAudit },
   projects: { title: '项目与会话', crumb: 'brain / 项目', render: renderProjects },
   packs: { title: '知识包', crumb: 'brain / 知识包', render: renderPacks },

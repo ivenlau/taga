@@ -5,7 +5,7 @@ export async function renderContext() {
     <div class="card">
       <div class="row">
         <div style="display:flex;flex-direction:column;gap:6px">
-          <h2 style="font-size:16px">生成 Context Pack</h2>
+          <h2 style="font-size:16px">生成上下文拓展包</h2>
           <span class="small faint">确定性 Fast Path · 每次生成写入 context.build 审计 · candidate / draft 默认不进入</span>
         </div>
         <div class="spacer"></div>
@@ -124,7 +124,7 @@ export async function renderContext() {
         const targetPath = $('#ctx-target').value.trim();
         if (!targetPath) { toast('warn', '缺少 targetPath', '填写 Agent 指令文件的绝对路径'); return; }
         const ok = await confirmAction({
-          title: '注入 Context Pack 到 Agent 指令文件？', sub: targetPath,
+          title: '注入上下文拓展包到 Agent 指令文件？', sub: targetPath,
           body: '将在目标文件中写入 / 更新 taga:instructions 标记块（重复注入幂等）。这是对项目文件的写操作，需要显式确认。',
           impact: [`target: ${targetPath}`, `pack: ${pack.id}`, '写入 taga:instructions:begin/end 标记块', '审计新增 context.inject（actor=web）'],
           confirmLabel: '确认注入',

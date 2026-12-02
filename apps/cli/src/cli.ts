@@ -27,7 +27,7 @@ import { ContextPackBuilder, summarizePack } from '../../../packages/context/src
 import { BrainBrowser } from '../../../packages/browsing/src/index.js';
 import { DevelopmentEvidenceService } from '../../../packages/development/src/index.js';
 import { DatabaseCandidateRepository, ReviewService } from '../../../packages/distillation/src/index.js';
-import { DomainPackService, isDomainPackId } from '../../../packages/domain-packs/src/index.js';
+import { DomainPackService } from '../../../packages/domain-packs/src/index.js';
 import { GardenService, type GardenAction, type GardenProposalStatus } from '../../../packages/garden/src/index.js';
 import { MetricsService, type OutcomeKind } from '../../../packages/metrics/src/index.js';
 import { NotificationService, type NotificationFeedback } from '../../../packages/notifications/src/index.js';
@@ -1559,8 +1559,39 @@ function packCommand(subcommand: string | undefined, context: CliContext): CliRe
   try {
     const domain = optionString(context.options, 'domain');
     if (domain !== undefined) {
-      if (!isDomainPackId(domain)) throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', `unsupported domain pack: ${domain}`);
       const service = new DomainPackService(database);
+      if (subcommand === 'add') {
+        const title = optionString(context.options, 'title');
+        const type = optionString(context.options, 'type');
+        const sources = optionString(context.options, 'sources');
+        const contextSection = optionString(context.options, 'context-section');
+        if (title === undefined || type === undefined || sources === undefined || contextSection === undefined) {
+          throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', 'pack add requires --domain, --title, --type, --sources, and --context-section');
+        }
+        try {
+          const definition = service.addDefinition({
+            id: domain,
+            title,
+            defaultMemoryType: type,
+            sourceKinds: sources.split(',').map((kind) => kind.trim()).filter((kind) => kind.length > 0),
+            contextSection,
+          });
+          return { ok: true, code: 'DOMAIN_PACK_ADDED', message: `domain pack ${definition.id} added`, data: definition };
+        } catch (error) {
+          throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', error instanceof Error ? error.message : 'invalid domain pack definition');
+        }
+      }
+      if (subcommand === 'remove') {
+        try {
+          service.removeDefinition(domain);
+        } catch (error) {
+          throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', error instanceof Error ? error.message : 'invalid domain pack');
+        }
+        return { ok: true, code: 'DOMAIN_PACK_REMOVED', message: `domain pack ${domain} removed`, data: { domain } };
+      }
+      if (service.list().every((pack) => pack.id !== domain)) {
+        throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', `unknown domain pack: ${domain}`);
+      }
       if (subcommand === undefined || subcommand === 'ls') {
         return { ok: true, code: 'DOMAIN_PACK_LIST', message: 'domain pack status loaded', data: service.list().filter((pack) => pack.id === domain) };
       }
@@ -1590,7 +1621,7 @@ function packCommand(subcommand: string | undefined, context: CliContext): CliRe
         });
         return { ok: true, code: `DOMAIN_PACK_${result.status.toUpperCase()}`, message: 'domain pack input processed', data: result, ...(result.diagnostics.length === 0 ? {} : { warnings: result.diagnostics }) };
       }
-      throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', 'supported domain pack commands: ls, enable, disable, record, context');
+      throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', 'supported domain pack commands: ls, enable, disable, record, context, add, remove');
     }
     const agent = optionString(context.options, 'agent') ?? 'local';
     const key = `pack:enabled:${agent}`;
