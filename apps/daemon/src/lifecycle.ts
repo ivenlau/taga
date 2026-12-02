@@ -5,18 +5,24 @@ import { atomicWrite } from '../../../packages/storage/src/index.js';
 
 const defaultProcessController = new NodeProcessController();
 
+/** Managed background services that share the lock/health/stop-file runtime under `<brain>/.taga`. */
+export type ManagedService = 'daemon' | 'web';
+
 export interface DaemonLock {
   readonly schemaVersion: 1;
   readonly pid: number;
   readonly startedAt: string;
 }
 
-export interface DaemonHealth {
+export interface ManagedHealth {
   readonly schemaVersion: 1;
   readonly pid: number;
   readonly status: 'starting' | 'running' | 'stopping';
   readonly startedAt: string;
   readonly updatedAt: string;
+}
+
+export interface DaemonHealth extends ManagedHealth {
   readonly jobs: {
     readonly processed: number;
     readonly succeeded: number;
@@ -30,13 +36,25 @@ export interface DaemonHealth {
   };
 }
 
-export interface DaemonStatus {
+export interface WebHealth extends ManagedHealth {
+  readonly url: string;
+  readonly port: number;
+}
+
+export interface ManagedStatus {
   readonly running: boolean;
   readonly stale: boolean;
   readonly pid?: number;
   readonly lockPath: string;
   readonly healthPath: string;
+}
+
+export interface DaemonStatus extends ManagedStatus {
   readonly health?: DaemonHealth;
+}
+
+export interface WebStatus extends ManagedStatus {
+  readonly health?: WebHealth;
 }
 
 export class DaemonPaths {
@@ -45,11 +63,11 @@ export class DaemonPaths {
   readonly healthPath: string;
   readonly stopPath: string;
 
-  constructor(readonly brainPath: string) {
+  constructor(readonly brainPath: string, readonly service: ManagedService = 'daemon') {
     this.runtimeDirectory = join(brainPath, '.taga');
-    this.lockPath = join(this.runtimeDirectory, 'daemon.lock');
-    this.healthPath = join(this.runtimeDirectory, 'daemon-health.json');
-    this.stopPath = join(this.runtimeDirectory, 'daemon.stop');
+    this.lockPath = join(this.runtimeDirectory, `${service}.lock`);
+    this.healthPath = join(this.runtimeDirectory, `${service}-health.json`);
+    this.stopPath = join(this.runtimeDirectory, `${service}.stop`);
   }
 }
 
@@ -61,8 +79,8 @@ export class DaemonLease {
     readonly lock: DaemonLock,
   ) {}
 
-  static async acquire(brainPath: string, clock: () => Date = () => new Date(), processController: ProcessController = defaultProcessController): Promise<DaemonLease> {
-    const paths = new DaemonPaths(brainPath);
+  static async acquire(brainPath: string, clock: () => Date = () => new Date(), processController: ProcessController = defaultProcessController, service: ManagedService = 'daemon'): Promise<DaemonLease> {
+    const paths = new DaemonPaths(brainPath, service);
     await mkdir(paths.runtimeDirectory, { recursive: true });
     await rm(paths.stopPath, { force: true });
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -95,9 +113,16 @@ export class DaemonLease {
 }
 
 export async function daemonStatus(brainPath: string, processController: ProcessController = defaultProcessController): Promise<DaemonStatus> {
-  const paths = new DaemonPaths(brainPath);
+  return serviceStatus<DaemonHealth>(new DaemonPaths(brainPath), processController);
+}
+
+export async function webStatus(brainPath: string, processController: ProcessController = defaultProcessController): Promise<WebStatus> {
+  return serviceStatus<WebHealth>(new DaemonPaths(brainPath, 'web'), processController);
+}
+
+async function serviceStatus<H extends ManagedHealth>(paths: DaemonPaths, processController: ProcessController): Promise<ManagedStatus & { readonly health?: H }> {
   const lock = await readJson<DaemonLock>(paths.lockPath);
-  const health = await readJson<DaemonHealth>(paths.healthPath);
+  const health = await readJson<H>(paths.healthPath);
   const running = lock !== null && processController.exists(lock.pid);
   return {
     running,
@@ -116,33 +141,61 @@ export async function startDaemonProcess(
   timeoutMs = 5000,
   processController: ProcessController = defaultProcessController,
 ): Promise<DaemonStatus> {
-  const current = await daemonStatus(brainPath, processController);
+  return startManagedProcess<DaemonHealth>(new DaemonPaths(brainPath), [entryPath, `--brain=${brainPath}`], env, timeoutMs, processController);
+}
+
+export async function startWebProcess(
+  brainPath: string,
+  entryPath: string,
+  extraArgs: readonly string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 5000,
+  processController: ProcessController = defaultProcessController,
+): Promise<WebStatus> {
+  return startManagedProcess<WebHealth>(new DaemonPaths(brainPath, 'web'), [entryPath, `--brain=${brainPath}`, ...extraArgs], env, timeoutMs, processController);
+}
+
+async function startManagedProcess<H extends ManagedHealth>(
+  paths: DaemonPaths,
+  spawnArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  processController: ProcessController,
+): Promise<ManagedStatus & { readonly health?: H }> {
+  const current = await serviceStatus<H>(paths, processController);
   if (current.running) return current;
-  if (current.stale) await rm(new DaemonPaths(brainPath).lockPath, { force: true });
+  if (current.stale) await rm(paths.lockPath, { force: true });
   const childEnv = { ...env };
   delete childEnv.CODEX_DAEMON_SHUTDOWN_SOCKET;
   delete childEnv.CODEX_TOOL_CALL_ID;
-  processController.spawnDetached(process.execPath, [entryPath, `--brain=${brainPath}`], childEnv);
+  processController.spawnDetached(process.execPath, spawnArgs, childEnv);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const status = await daemonStatus(brainPath, processController);
+    const status = await serviceStatus<H>(paths, processController);
     if (status.running && status.health?.status === 'running' && status.health.pid === status.pid) return status;
     await delay(50);
   }
-  throw new Error('daemon did not become ready before timeout');
+  throw new Error(`${paths.service} did not become ready before timeout`);
 }
 
 export async function stopDaemon(brainPath: string, timeoutMs = 5000, processController: ProcessController = defaultProcessController): Promise<DaemonStatus> {
-  const paths = new DaemonPaths(brainPath);
-  const current = await daemonStatus(brainPath, processController);
+  return stopManagedProcess<DaemonHealth>(new DaemonPaths(brainPath), timeoutMs, processController);
+}
+
+export async function stopWebProcess(brainPath: string, timeoutMs = 5000, processController: ProcessController = defaultProcessController): Promise<WebStatus> {
+  return stopManagedProcess<WebHealth>(new DaemonPaths(brainPath, 'web'), timeoutMs, processController);
+}
+
+async function stopManagedProcess<H extends ManagedHealth>(paths: DaemonPaths, timeoutMs: number, processController: ProcessController): Promise<ManagedStatus & { readonly health?: H }> {
+  const current = await serviceStatus<H>(paths, processController);
   if (!current.running) {
     if (current.stale) await rm(paths.lockPath, { force: true });
-    return daemonStatus(brainPath, processController);
+    return serviceStatus<H>(paths, processController);
   }
   await atomicWrite(paths.stopPath, `${new Date().toISOString()}\n`);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const status = await daemonStatus(brainPath, processController);
+    const status = await serviceStatus<H>(paths, processController);
     if (!status.running) return status;
     await delay(50);
   }
@@ -150,19 +203,19 @@ export async function stopDaemon(brainPath: string, timeoutMs = 5000, processCon
     try {
       processController.terminate(current.pid);
     } catch {
-      return daemonStatus(brainPath, processController);
+      return serviceStatus<H>(paths, processController);
     }
   }
   const killDeadline = Date.now() + 1000;
   while (Date.now() < killDeadline) {
-    const status = await daemonStatus(brainPath, processController);
+    const status = await serviceStatus<H>(paths, processController);
     if (!status.running) return status;
     await delay(50);
   }
-  return daemonStatus(brainPath, processController);
+  return serviceStatus<H>(paths, processController);
 }
 
-export async function writeDaemonHealth(path: string, health: DaemonHealth): Promise<void> {
+export async function writeDaemonHealth(path: string, health: ManagedHealth): Promise<void> {
   try {
     await atomicWrite(path, `${JSON.stringify(health)}\n`);
   } catch {

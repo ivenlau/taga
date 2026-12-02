@@ -16,10 +16,18 @@ import {
   DaemonLease,
   DaemonPaths,
   startDaemonProcess,
+  startWebProcess,
   stopDaemon,
+  stopWebProcess,
+  webStatus,
   type DaemonHealth,
   type DaemonLock,
   type DaemonStatus,
+  type ManagedHealth,
+  type ManagedService,
+  type ManagedStatus,
+  type WebHealth,
+  type WebStatus,
 } from './lifecycle.js';
 import { DaemonRuntime, defaultJobHandlers, resolvedConsolidationConfig, type DaemonRuntimeOptions } from './runtime.js';
 
@@ -145,10 +153,13 @@ export {
   DaemonPaths,
   DaemonRuntime,
   startDaemonProcess,
+  startWebProcess,
   stopDaemon,
+  stopWebProcess,
+  webStatus,
 };
 export type { AgentAcceptanceInput, AgentAcceptanceReport } from './acceptance.js';
 export type { AgentIngestionOptions, AgentIngestionReport, SourceRuntimeHealth, SourceTrigger, SourceTriggerReport } from './ingestion.js';
-export type { DaemonHealth, DaemonLock, DaemonStatus };
+export type { DaemonHealth, DaemonLock, DaemonStatus, ManagedHealth, ManagedService, ManagedStatus, WebHealth, WebStatus };
 export type { DaemonJobHandler, DaemonRuntimeOptions, DaemonWatcher } from './runtime.js';
 export { semanticJobHandlers } from './semantic.js';

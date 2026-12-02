@@ -52,8 +52,12 @@ import {
   createDefaultDaemonRuntime,
   daemonStatus,
   startDaemonProcess,
+  startWebProcess,
   stopDaemon,
+  stopWebProcess,
+  webStatus,
 } from '../../daemon/src/index.js';
+import { runManagedWeb, type ManagedWebOptions } from '../../web/src/managed.js';
 import {
   errorCodes,
   isTagaError,
@@ -147,6 +151,7 @@ interface CliContext {
   readonly config: ResolvedConfig;
   readonly json: boolean;
   readonly options: ReadonlyMap<string, string | true>;
+  readonly streams: CliStreams;
 }
 
 class CliFailure extends Error {
@@ -170,7 +175,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   const json = parsed.options.get('json') === true;
 
   try {
-    const context = await createContext(parsed, cwd, options.env ?? process.env);
+    const context = await createContext(parsed, cwd, options.env ?? process.env, streams);
     const result = await dispatch(parsed, context);
     writeResponse(streams, json, { ...result, request_id: requestId });
     return result.ok ? exitCodes.success : exitCodes.partial;
@@ -181,7 +186,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   }
 }
 
-async function createContext(parsed: ParsedArgs, cwd: string, env: NodeJS.ProcessEnv): Promise<CliContext> {
+async function createContext(parsed: ParsedArgs, cwd: string, env: NodeJS.ProcessEnv, streams: CliStreams): Promise<CliContext> {
   const configuredBrain = optionString(parsed.options, 'brain');
   const requestedConfig = optionString(parsed.options, 'config') ?? env.TAGA_CONFIG;
   const configPath = requestedConfig ?? (configuredBrain === undefined ? undefined : join(resolve(cwd, configuredBrain), 'config.yaml'));
@@ -202,6 +207,7 @@ async function createContext(parsed: ParsedArgs, cwd: string, env: NodeJS.Proces
     config: loadedConfig.config,
     json: parsed.options.get('json') === true,
     options: parsed.options,
+    streams,
   };
 }
 
@@ -219,6 +225,8 @@ async function dispatch(args: ParsedArgs, context: CliContext): Promise<CliRespo
       return configCommand(subcommand, context);
     case 'daemon':
       return daemonCommand(subcommand, context);
+    case 'web':
+      return webCommand(subcommand, context);
     case 'agent':
       return agentCommand(subcommand, args.positionals, context);
     case 'project':
@@ -1272,14 +1280,14 @@ async function daemonCommand(subcommand: string | undefined, context: CliContext
       return { ok: true, code: 'DAEMON_RESTARTED', message: 'daemon user service restarted', data: await manager.restart() };
     }
     await stopDaemon(context.brainPath);
-    const status = await startDaemonProcess(context.brainPath, daemonEntryPath(context), daemonEnvironment(context));
+    const status = await startDaemonProcess(context.brainPath, daemonEntryPath(context), childEnvironment(context));
     return { ok: true, code: 'DAEMON_RESTARTED', message: 'daemon restarted', data: status };
   }
   if (subcommand === 'start') {
     if (manager !== null && (await manager.status()).installed) {
       return { ok: true, code: 'DAEMON_STARTED', message: 'daemon user service started', data: await manager.start() };
     }
-    const status = await startDaemonProcess(context.brainPath, daemonEntryPath(context), daemonEnvironment(context));
+    const status = await startDaemonProcess(context.brainPath, daemonEntryPath(context), childEnvironment(context));
     return { ok: true, code: 'DAEMON_STARTED', message: 'daemon started', data: status };
   }
   if (subcommand === 'stop') {
@@ -1302,7 +1310,7 @@ function daemonEntryPath(context: CliContext): string {
     ?? fileURLToPath(new URL('../../daemon/src/main.js', import.meta.url));
 }
 
-function daemonEnvironment(context: CliContext): NodeJS.ProcessEnv {
+function childEnvironment(context: CliContext): NodeJS.ProcessEnv {
   return { ...context.env, TAGA_BRAIN: context.brainPath, TAGA_CONFIG: context.configPath };
 }
 
@@ -1326,6 +1334,67 @@ function daemonServiceManager(context: CliContext): SystemdUserServiceManager | 
   if (process.platform === 'linux') return systemdManager(context);
   if (process.platform === 'darwin') return launchdManager(context);
   return null;
+}
+
+async function webCommand(subcommand: string | undefined, context: CliContext): Promise<CliResponse> {
+  const portValue = optionString(context.options, 'port') ?? '7391';
+  const port = Number(portValue);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', `invalid --port value: ${portValue}`);
+  }
+  if (subcommand === 'status' || subcommand === undefined) {
+    const status = await webStatus(context.brainPath);
+    return { ok: true, code: status.running ? 'WEB_RUNNING' : 'WEB_STOPPED', message: status.running ? 'web is running' : 'web is stopped', data: status };
+  }
+  if (subcommand === 'run') {
+    const handle = await runManagedWeb(webServerOptions(context, port));
+    if (!context.json) context.streams.stdout.write(`taga web workbench listening on ${handle.url} (brain: ${context.brainPath})\n`);
+    await handle.done;
+    return { ok: true, code: 'WEB_EXITED', message: 'web exited', data: { url: handle.url } };
+  }
+  if (subcommand === 'start') {
+    const status = await startWebProcess(context.brainPath, webEntryPath(context), [`--port=${port}`], childEnvironment(context), 10_000);
+    return { ok: true, code: 'WEB_STARTED', message: 'web started', data: status };
+  }
+  if (subcommand === 'stop') {
+    const status = await stopWebProcess(context.brainPath);
+    return { ok: true, code: 'WEB_STOPPED', message: 'web stopped', data: status };
+  }
+  if (subcommand === 'restart') {
+    await stopWebProcess(context.brainPath);
+    const status = await startWebProcess(context.brainPath, webEntryPath(context), [`--port=${port}`], childEnvironment(context), 10_000);
+    return { ok: true, code: 'WEB_RESTARTED', message: 'web restarted', data: status };
+  }
+  throw new CliFailure(exitCodes.invalidInput, 'INVALID_INPUT', 'supported web commands: start, stop, restart, status, run');
+}
+
+function webEntryPath(context: CliContext): string {
+  return optionString(context.options, 'entry')
+    ?? context.env.TAGA_WEB_ENTRY
+    ?? fileURLToPath(new URL('../../web/src/main.js', import.meta.url));
+}
+
+function webServerOptions(context: CliContext, port: number): ManagedWebOptions {
+  const llm = context.config.llm;
+  return {
+    brainPath: context.brainPath,
+    host: '127.0.0.1',
+    port,
+    semanticMode: context.config.retrieval.semantic.mode,
+    modelPath: context.config.retrieval.semantic.modelPath,
+    llm: {
+      mode: llm.mode,
+      provider: llm.provider,
+      endpoint: llm.endpoint,
+      model: llm.model,
+      timeoutMs: llm.timeoutMs,
+      ...(llm.dailyCap === undefined ? {} : { dailyCap: llm.dailyCap }),
+      ...(llm.dailyTokens === undefined ? {} : { dailyTokens: llm.dailyTokens }),
+      ...(llm.perConsumerShare === undefined ? {} : { perConsumerShare: llm.perConsumerShare }),
+      apiKeySet: llm.apiKey !== undefined,
+      ...(llm.apiKey === undefined ? {} : { apiKey: llm.apiKey }),
+    },
+  };
 }
 
 async function agentCommand(subcommand: string | undefined, positionals: readonly string[], context: CliContext): Promise<CliResponse> {

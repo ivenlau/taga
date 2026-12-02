@@ -146,6 +146,7 @@ Taga 只维护 `taga:instructions:begin/end` 标记之间的内容，重复执�
 | `context` | 构建、预览、解释和追踪 Context Pack |
 | `agent` | 检测 Agent、安装指令块、报告 MCP 注册、采集会话和执行验收 |
 | `daemon` | 启动、停止、安装和管理后台 daemon |
+| `web` | 启动、停止、重启和查询本地 Web 工作台 |
 | `vector` | 查看、重建、同步和优化语义索引 |
 | `reindex` | 从 Markdown 重建派生索引 |
 | `precheck` | 在编辑前检查相关记忆和操作提示 |
@@ -365,7 +366,19 @@ taga daemon uninstall
 ## Web 工作台
 
 `apps/web` 提供本地 Web 工作台，作为 CLI / MCP / daemon 之外的第四个入口，复用同一套服务层与 Brain 数据。
-默认仅绑定 `127.0.0.1`（本地优先，无远程访问）：
+默认仅绑定 `127.0.0.1`（本地优先，无远程访问）。
+
+生命周期用 `taga web` 管理（与 `taga daemon` 一致，状态文件在 `<brain>/.taga/` 下）：
+
+```bash
+taga web start --brain=./brain --port=7391   # 后台启动
+taga web status --brain=./brain              # 运行状态与 url
+taga web stop --brain=./brain                # 优雅停止
+taga web restart --brain=./brain             # 重启
+taga web run --brain=./brain                 # 前台运行（Ctrl+C 退出）
+```
+
+也可以直接运行入口：
 
 ```bash
 node dist/apps/web/src/main.js --brain=./brain

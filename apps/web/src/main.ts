@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { loadConfig } from '../../../packages/config/src/index.js';
-import { startWebServer } from './server.js';
+import { runManagedWeb } from './managed.js';
 
 interface WebArgs {
   readonly brain?: string;
@@ -37,7 +37,7 @@ const loadedConfig = await loadConfig({
     : { isolatedBrainPath: args.brain, overrides: { paths: { brain: args.brain } } }),
 });
 const brainPath = loadedConfig.config.paths.brain;
-const { server, url } = await startWebServer({
+const handle = await runManagedWeb({
   brainPath,
   host: args.host,
   port: args.port,
@@ -56,9 +56,5 @@ const { server, url } = await startWebServer({
     ...(loadedConfig.config.llm.apiKey === undefined ? {} : { apiKey: loadedConfig.config.llm.apiKey }),
   },
 });
-process.stdout.write(`taga web workbench listening on ${url} (brain: ${brainPath})\n`);
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
-    server.close(() => process.exit(0));
-  });
-}
+process.stdout.write(`taga web workbench listening on ${handle.url} (brain: ${brainPath})\n`);
+await handle.done;
