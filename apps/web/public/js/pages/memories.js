@@ -91,7 +91,7 @@ export async function renderMemories() {
                   <td>${statusBadge(m.status)}</td>
                   <td class="mono faint">${esc(m.scope?.kind)}${m.scope?.id ? ':' + esc(m.scope.id) : ''}</td>
                   <td class="mono">${m.usefulCount ?? 0} / ${m.notUsefulCount ?? 0}</td>
-                  <td class="mono faint">${esc((m.updated || '').slice(0, 10))}</td>
+                  <td class="mono faint">${esc(fmtTime(m.updated).slice(0, 10))}</td>
                 </tr>`).join('')}
             </tbody>
           </table>

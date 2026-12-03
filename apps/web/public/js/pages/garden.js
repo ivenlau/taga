@@ -1,5 +1,5 @@
 import { icon } from '../icons.js';
-import { $, PAGER, api, confirmAction, emptyState, esc, listenPage, openMemoryPreview, pageEl, pagerBar, pagerClick, setNavCounts, state, statusBadge, toast } from '../core.js';
+import { $, PAGER, api, confirmAction, emptyState, esc, fmtTime, listenPage, openMemoryPreview, pageEl, pagerBar, pagerClick, setNavCounts, state, statusBadge, toast } from '../core.js';
 
 export async function renderGarden() {
   const data = await api('/api/garden');
@@ -22,7 +22,7 @@ export async function renderGarden() {
       <div style="font-size:15px;font-weight:600;color:var(--text)">${esc(m.title)}</div>
       <div class="small muted">${esc(m.summary)}</div>
       <div class="code-block scroll-y" style="font-size:11px;max-height:150px">${esc(m.excerpt)}</div>
-      <div class="mono small faint">${esc(m.id)} · useful ${m.usefulCount} / ${m.notUsefulCount} · ${esc((m.updated || '').slice(0, 10))} · hash ${esc((m.contentHash || '').slice(0, 12))}</div>
+      <div class="mono small faint">${esc(m.id)} · useful ${m.usefulCount} / ${m.notUsefulCount} · ${esc(fmtTime(m.updated).slice(0, 10))} · hash ${esc((m.contentHash || '').slice(0, 12))}</div>
     </div>`;
   pageEl.classList.add('fill');
   pageEl.innerHTML = `

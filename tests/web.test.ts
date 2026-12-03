@@ -203,12 +203,14 @@ describe('web workbench API', () => {
     expect((feedback.data as { memory: { usefulCount: number } }).memory.usefulCount).toBeGreaterThan(0);
   });
 
-  it('requires confirmation for reindex', async () => {
+  it('requires confirmation for reindex and records it in the audit trail', async () => {
     const rejected = await call('/api/system/reindex', { method: 'POST', body: '{}' });
     expect(rejected.status).toBe(409);
     const confirmed = await call('/api/system/reindex', { method: 'POST', body: JSON.stringify({ confirm: true }) });
     expect(confirmed.status).toBe(200);
     expect(confirmed.data).toHaveProperty('report');
+    const audit = await call('/api/audit?eventType=maintenance');
+    expect((audit.data as { items: { eventType: string }[] }).items.some((item) => item.eventType === 'maintenance.reindex')).toBe(true);
   });
 
   it('previews a context pack with decisions and writes context.build audit', async () => {
@@ -548,6 +550,24 @@ describe('web workbench API', () => {
       if (previous === undefined) delete process.env.TAGA_CONFIG;
       else process.env.TAGA_CONFIG = previous;
     }
+  });
+
+  it('previews mining rules in the sandbox and validates rule regexes on save', async () => {
+    const preview = await call('/api/mining/test', { method: 'POST', body: JSON.stringify({ text: 'Let me fix the bug in the config page' }) });
+    expect(preview.status).toBe(200);
+    const data = preview.data as { preview: { wouldMine: boolean; matchedRejectPattern: string | null; draft: { title: string } } };
+    expect(data.preview.wouldMine).toBe(false);
+    expect(data.preview.matchedRejectPattern).not.toBeNull();
+    const bad = await call('/api/mining/test', { method: 'POST', body: JSON.stringify({ text: 'x', rejectPatterns: ['[unclosed'] }) });
+    expect(bad.status).toBe(400);
+    const saved = await call('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify({ changes: { 'mining.rejectPatterns': ['^noise-'], 'mining.summaryStrategy': 'lesson-first' }, reason: 'test' }),
+    });
+    expect(saved.status).toBe(200);
+    expect((saved.data as { config: { mining: { rejectPatterns: string[] } } }).config.mining.rejectPatterns).toEqual(['^noise-']);
+    const invalid = await call('/api/config', { method: 'PUT', body: JSON.stringify({ changes: { 'mining.rejectPatterns': ['[bad'] } }) });
+    expect(invalid.status).toBe(400);
   });
 
   it('manages llm budget config and reports llm usage', async () => {

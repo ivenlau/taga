@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { stringify as yamlStringify } from 'yaml';
 import { daemonStatus, startDaemonProcess, stopDaemon } from '../../../apps/daemon/src/lifecycle.js';
 import { GovernanceService, SqliteAuditLog, enqueueConsolidationScan, type LifecycleActor, type MemoryFeedbackKind } from '../../../packages/application/src/index.js';
-import { PolishService, createLlmProvider, metadataLlmBudgetState, withLlmBudget, type CandidatePolisher } from '../../../packages/distillation/src/index.js';
+import { PolishService, createLlmProvider, metadataLlmBudgetState, previewMining, resolveMiningRules, validateMiningPatterns, withLlmBudget, type CandidatePolisher, type MiningRulesConfig } from '../../../packages/distillation/src/index.js';
 import { BrainBrowser } from '../../../packages/browsing/src/index.js';
 import { configFileV4Schema, loadConfig, parseConfigText } from '../../../packages/config/src/index.js';
 import { ContextPackBuilder, summarizePack } from '../../../packages/context/src/index.js';
@@ -189,6 +189,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     { method: 'PUT', segments: ['api', 'config'], handler: (ctx) => updateConfig(ctx) },
     { method: 'PUT', segments: ['api', 'config', 'raw'], handler: (ctx) => updateConfigRaw(ctx) },
     { method: 'POST', segments: ['api', 'config', 'validate'], handler: (ctx) => Promise.resolve(validateConfigText(ctx)) },
+    { method: 'POST', segments: ['api', 'mining', 'test'], handler: (ctx) => miningPreview(ctx) },
   ];
 
   function openDatabase(): DatabaseStore {
@@ -945,7 +946,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
 
   /* ---------- config center ---------- */
 
-  type ConfigPatchKind = 'boolean' | 'string' | 'positiveInt' | 'optionalInt' | 'unitInterval' | 'featureMode' | 'stringArray';
+  type ConfigPatchKind = 'boolean' | 'string' | 'positiveInt' | 'optionalInt' | 'unitInterval' | 'featureMode' | 'stringArray' | 'regexArray' | 'summaryStrategy';
 
   const CONFIG_PATCH_SPEC: Readonly<Record<string, ConfigPatchKind>> = {
     'projectResolution.preferGitRoot': 'boolean',
@@ -976,6 +977,11 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     'collection.lookbackDays': 'positiveInt',
     'agents.enabled': 'stringArray',
     'agents.writeInstructions': 'boolean',
+    'mining.builtin': 'boolean',
+    'mining.rejectPatterns': 'regexArray',
+    'mining.lessonLinePatterns': 'regexArray',
+    'mining.factMaxChars': 'positiveInt',
+    'mining.summaryStrategy': 'summaryStrategy',
   };
 
   function loadWebConfig(): ReturnType<typeof loadConfig> {
@@ -1010,6 +1016,13 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       case 'unitInterval': if (typeof value !== 'number' || !(value >= 0 && value <= 1)) reject('a number between 0 and 1'); return;
       case 'featureMode': if (value !== 'off' && value !== 'shadow' && value !== 'on') reject('off | shadow | on'); return;
       case 'stringArray': if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.length === 0)) reject('an array of non-empty strings'); return;
+      case 'regexArray': {
+        if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.length === 0)) reject('an array of non-empty regex strings');
+        const errors = validateMiningPatterns({ rejectPatterns: value as string[] });
+        if (errors.length > 0) throw new HttpError(400, 'INVALID_INPUT', `${key}: ${errors.join('; ')}`);
+        return;
+      }
+      case 'summaryStrategy': if (value !== 'lesson-first' && value !== 'first-line') reject('lesson-first | first-line'); return;
     }
   }
 
@@ -1094,6 +1107,8 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     if (!checked.success) {
       throw new HttpError(400, 'INVALID_INPUT', `config invalid: ${checked.error.issues.map((issue) => issue.path.join('.')).join(', ')}`);
     }
+    const regexErrors = validateMiningPatterns(checked.data.mining ?? {});
+    if (regexErrors.length > 0) throw new HttpError(400, 'INVALID_INPUT', `mining patterns: ${regexErrors.join('; ')}`);
     const loaded = await loadWebConfig();
     await writeConfigFile(loaded.configPath, checked.data, optionalString(body.reason) ?? 'updated via web workbench (advanced)', { raw: true, warnings: parsed.warnings.length });
     return { ...(await configSnapshot() as Record<string, unknown>), warnings: [...parsed.warnings] };
@@ -1116,6 +1131,34 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     } catch (error) {
       return { ok: false, errors: [error instanceof Error ? error.message : String(error)], warnings };
     }
+  }
+
+  async function miningPreview(ctx: RouteContext): Promise<unknown> {
+    const body = requireRecord(ctx.body);
+    const text = optionalString(body.text);
+    if (text === undefined) throw new HttpError(400, 'INVALID_INPUT', 'text is required');
+    const stringList = (value: unknown): string[] | undefined =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
+    const overrides: MiningRulesConfig = {
+      ...(typeof body.builtin === 'boolean' ? { builtin: body.builtin } : {}),
+      ...(stringList(body.rejectPatterns) === undefined ? {} : { rejectPatterns: stringList(body.rejectPatterns) }),
+      ...(stringList(body.lessonLinePatterns) === undefined ? {} : { lessonLinePatterns: stringList(body.lessonLinePatterns) }),
+      ...(typeof body.factMaxChars === 'number' ? { factMaxChars: body.factMaxChars } : {}),
+      ...(body.summaryStrategy === 'lesson-first' || body.summaryStrategy === 'first-line' ? { summaryStrategy: body.summaryStrategy } : {}),
+    };
+    const regexErrors = validateMiningPatterns(overrides);
+    if (regexErrors.length > 0) throw new HttpError(400, 'INVALID_INPUT', regexErrors.join('; '));
+    const loaded = await loadWebConfig();
+    const rules = resolveMiningRules({ ...loaded.config.mining, ...overrides });
+    return {
+      preview: previewMining(text, rules),
+      rules: {
+        rejectPatterns: rules.rejectPatterns.map((pattern) => pattern.source),
+        lessonLinePatterns: rules.lessonLinePatterns.map((pattern) => pattern.source),
+        factMaxChars: rules.factMaxChars,
+        summaryStrategy: rules.summaryStrategy,
+      },
+    };
   }
 
   function listCandidates(ctx: RouteContext): unknown {
@@ -1671,6 +1714,16 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     const database = openDatabase();
     try {
       const report = await new RecoveryService(brainPath, database).reindex();
+      await new SqliteAuditLog(database).append({
+        eventType: 'maintenance.reindex',
+        actor: 'user',
+        actorId: 'web',
+        subjectType: 'index',
+        subjectId: 'memory',
+        occurredAt: now().toISOString(),
+        reason: 'reindex via web workbench',
+        payload: { scanned: report.scanned, indexed: report.indexed, skippedTombstones: report.skippedTombstones },
+      });
       return { report };
     } finally {
       database.close();

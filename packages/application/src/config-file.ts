@@ -135,7 +135,7 @@ const legacyConfigFileSchema = z.object({
 
 const KNOWN_TOP_LEVEL_KEYS = new Set([
   'schemaVersion', 'brainPath', 'projectPath', 'projectId', 'agents', 'remoteModelAllowed',
-  'semantic', 'consolidation', 'learn', 'reflect', 'llm',
+  'semantic', 'consolidation', 'learn', 'reflect', 'llm', 'mining',
 ]);
 
 export interface ValidatedConfigFile {

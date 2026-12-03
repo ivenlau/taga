@@ -90,6 +90,14 @@ const reflectionFileSchema = z.object({
   maxGroups: z.number().int().positive().optional(),
 }).strict();
 
+const miningFileSchema = z.object({
+  builtin: z.boolean().optional(),
+  rejectPatterns: z.array(nonEmptyString).optional(),
+  lessonLinePatterns: z.array(nonEmptyString).optional(),
+  factMaxChars: z.number().int().positive().optional(),
+  summaryStrategy: z.enum(['lesson-first', 'first-line']).optional(),
+}).strict();
+
 export const configFileV3Schema = z.object({
   schemaVersion: z.literal(3),
   paths: pathsFileV3Schema.optional(),
@@ -114,6 +122,7 @@ export const configFileV4Schema = z.object({
   learning: learningFileSchema.optional(),
   collection: collectionFileSchema.optional(),
   reflection: reflectionFileSchema.optional(),
+  mining: miningFileSchema.optional(),
 }).strict();
 
 export type ConfigFileV4 = z.infer<typeof configFileV4Schema>;
@@ -228,6 +237,14 @@ export interface ResolvedConfig {
     readonly minGroupSize: number;
     readonly maxGroups: number;
   };
+  readonly mining: {
+    /** Include built-in reject/lesson patterns; config patterns always append. */
+    readonly builtin: boolean;
+    readonly rejectPatterns: readonly string[];
+    readonly lessonLinePatterns: readonly string[];
+    readonly factMaxChars: number;
+    readonly summaryStrategy: 'lesson-first' | 'first-line';
+  };
 }
 
 export interface ConfigOverrides {
@@ -247,6 +264,7 @@ export interface ConfigOverrides {
   readonly learning?: { readonly allowNetwork?: boolean };
   readonly collection?: { readonly lookbackDays?: number };
   readonly reflection?: { readonly enabled?: boolean; readonly intervalMs?: number; readonly windowDays?: number; readonly minGroupSize?: number; readonly maxGroups?: number };
+  readonly mining?: { readonly builtin?: boolean; readonly rejectPatterns?: readonly string[]; readonly lessonLinePatterns?: readonly string[]; readonly factMaxChars?: number; readonly summaryStrategy?: 'lesson-first' | 'first-line' };
 }
 
 export interface LoadConfigOptions {
@@ -446,6 +464,13 @@ export function configFileFromResolved(config: ResolvedConfig): ConfigFileV4 {
     learning: { allowNetwork: config.learning.allowNetwork },
     collection: { lookbackDays: config.collection.lookbackDays },
     reflection: { ...config.reflection },
+    mining: {
+      builtin: config.mining.builtin,
+      rejectPatterns: [...config.mining.rejectPatterns],
+      lessonLinePatterns: [...config.mining.lessonLinePatterns],
+      factMaxChars: config.mining.factMaxChars,
+      summaryStrategy: config.mining.summaryStrategy,
+    },
   };
 }
 
@@ -510,6 +535,7 @@ export function createDefaultConfig(cwd: string = resolve(process.cwd()), brain:
     learning: { allowNetwork: false },
     collection: { lookbackDays: 7 },
     reflection: { enabled: false, intervalMs: 7 * 24 * 60 * 60 * 1000, windowDays: 7, minGroupSize: 3, maxGroups: 5 },
+    mining: { builtin: true, rejectPatterns: [], lessonLinePatterns: [], factMaxChars: 300, summaryStrategy: 'lesson-first' },
   };
 }
 
@@ -583,6 +609,13 @@ function resolveLayers(defaults: ResolvedConfig, file: ConfigFileV4 | null, env:
       windowDays: pick('reflection.windowDays', overrides.reflection?.windowDays, optionalPositiveInt(env, 'TAGA_REFLECT_WINDOW_DAYS'), file?.reflection?.windowDays, defaults.reflection.windowDays),
       minGroupSize: pick('reflection.minGroupSize', overrides.reflection?.minGroupSize, optionalPositiveInt(env, 'TAGA_REFLECT_MIN_GROUP'), file?.reflection?.minGroupSize, defaults.reflection.minGroupSize),
       maxGroups: pick('reflection.maxGroups', overrides.reflection?.maxGroups, optionalPositiveInt(env, 'TAGA_REFLECT_MAX_GROUPS'), file?.reflection?.maxGroups, defaults.reflection.maxGroups),
+    },
+    mining: {
+      builtin: pick('mining.builtin', overrides.mining?.builtin, undefined, file?.mining?.builtin, defaults.mining.builtin),
+      rejectPatterns: pick('mining.rejectPatterns', overrides.mining?.rejectPatterns, undefined, file?.mining?.rejectPatterns, defaults.mining.rejectPatterns),
+      lessonLinePatterns: pick('mining.lessonLinePatterns', overrides.mining?.lessonLinePatterns, undefined, file?.mining?.lessonLinePatterns, defaults.mining.lessonLinePatterns),
+      factMaxChars: pick('mining.factMaxChars', overrides.mining?.factMaxChars, undefined, file?.mining?.factMaxChars, defaults.mining.factMaxChars),
+      summaryStrategy: pick('mining.summaryStrategy', overrides.mining?.summaryStrategy, undefined, file?.mining?.summaryStrategy, defaults.mining.summaryStrategy),
     },
   };
   return { config, sources };

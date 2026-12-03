@@ -129,7 +129,12 @@ export function kv(rows) {
 export function emptyState(text, iconName = 'inbox', color = 'var(--ok)') {
   return `<div class="empty"><div class="icon-circle" style="background:var(--accent-soft);color:${color}">${icon(iconName, 20)}</div>${esc(text)}</div>`;
 }
-export function fmtTime(value) { return String(value || '').slice(0, 19).replace('T', ' '); }
+export function fmtTime(value) {
+  const date = new Date(value ?? '');
+  if (value === undefined || value === null || value === '' || Number.isNaN(date.getTime())) return String(value ?? '');
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 /* ---------- pagination & delegation ---------- */
 export const PAGER = {};

@@ -5,6 +5,9 @@ import {
   MiningDraftDistiller,
   classifyEvidenceSignal,
   extractProseSummary,
+  previewMining,
+  resolveMiningRules,
+  validateMiningPatterns,
 } from '../packages/distillation/src/index.js';
 import { AgentIngestionService, AutomaticSourceRuntime } from '../apps/daemon/src/index.js';
 import { AgentAdapterRegistry, PiAgentAdapter } from '../packages/adapters/src/index.js';
@@ -160,5 +163,54 @@ describe('mining collection gate', () => {
 
   it('defaults the collection lookback window to 7 days', () => {
     expect(createDefaultConfig().collection.lookbackDays).toBe(7);
+  });
+});
+
+describe('L0 mining rules (config-driven)', () => {
+  it('rejects session narration, meta text and code snippets without outcome signals', () => {
+    expect(classifyEvidenceSignal('Let me implement the fix for the config page').kind).toBe('noise');
+    expect(classifyEvidenceSignal('Session started. No relevant memories matched. Per protocol step 2.').kind).toBe('noise');
+    expect(classifyEvidenceSignal('# -*- coding: utf-8 -*-\n"""Declare throws on test methods"""').kind).toBe('noise');
+    expect(classifyEvidenceSignal('Let me implement the fix for the config page').flags).toContain('rejected');
+  });
+
+  it('keeps fix reports that carry changelog stats because they have an outcome signal', () => {
+    const signal = classifyEvidenceSignal('两个 bug 都已提交。fix: 特操明细上传 0 字节文件报 TypeError。4 files changed');
+    expect(signal.kind).toBe('outcome');
+  });
+
+  it('downgrades long narration that merely mentions commands to instruction', () => {
+    const long = `用 ${'x'.repeat(400)} git push 之后再 npm build 一下，然后把整个流程复述一遍。`;
+    expect(classifyEvidenceSignal(long).kind).toBe('instruction');
+  });
+
+  it('appends custom reject patterns and honours custom lesson markers', () => {
+    const rules = resolveMiningRules({ rejectPatterns: ['^自定义噪声'], lessonLinePatterns: ['黄金规则'] });
+    expect(classifyEvidenceSignal('自定义噪声：随手记一笔流水账', rules).kind).toBe('noise');
+    const summary = extractProseSummary('第一行是废话\n黄金规则：路径比较前必须归一化\n第三行', rules);
+    expect(summary).toBe('黄金规则：路径比较前必须归一化');
+  });
+
+  it('falls back to the first line when lesson-first finds no marker', () => {
+    expect(extractProseSummary('第一行结论句\n第二行补充')).toBe('第一行结论句');
+  });
+
+  it('skips rejected lines when picking the summary', () => {
+    const summary = extractProseSummary('Let me start by reading the file\n真正有用的结论是必须先备份');
+    expect(summary).toBe('真正有用的结论是必须先备份');
+  });
+
+  it('validates regex patterns and reports invalid ones', () => {
+    expect(validateMiningPatterns({ rejectPatterns: ['[unclosed'] })).toHaveLength(1);
+    expect(validateMiningPatterns({ rejectPatterns: ['^ok$'] })).toHaveLength(0);
+  });
+
+  it('previews mining decisions for the sandbox', () => {
+    const rejected = previewMining('Let me fix the bug in the config page');
+    expect(rejected.wouldMine).toBe(false);
+    expect(rejected.matchedRejectPattern).not.toBeNull();
+    const kept = previewMining('修复完成：EPERM 已通过重命名规避，测试全部通过');
+    expect(kept.wouldMine).toBe(true);
+    expect(kept.draft.title).not.toBe('');
   });
 });

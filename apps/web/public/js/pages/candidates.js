@@ -1,5 +1,5 @@
 import { icon } from '../icons.js';
-import { $, PAGER, api, confirmAction, emptyState, esc, listenPage, pageEl, pagerBar, pagerClick, previewModal, toast } from '../core.js';
+import { $, PAGER, api, confirmAction, emptyState, esc, fmtTime, listenPage, pageEl, pagerBar, pagerClick, previewModal, toast } from '../core.js';
 
 export async function renderCandidates() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -86,14 +86,14 @@ export async function renderCandidates() {
         </div>` : ''}
         ${c.model ? `
         <div class="mono faint" style="font-size:10px">model trace: ${esc(c.model.mode)} · ${esc(c.model.model || '')} · ${esc(c.model.promptVersion || '')}${c.model.inputTokens !== undefined ? ' · ' + c.model.inputTokens + '/' + c.model.outputTokens + ' tok' : ''}${c.model.latencyMs !== undefined ? ' · ' + c.model.latencyMs + 'ms' : ''}</div>` : ''}
-        <div class="mono faint" style="font-size:10px">${esc(c.id)} · evidence: ${esc((c.evidenceIds || []).join(', '))}${c.createdAt ? ' · ' + esc(String(c.createdAt).slice(0, 16).replace('T', ' ')) : ''}</div>
+        <div class="mono faint" style="font-size:10px">${esc(c.id)} · evidence: ${esc((c.evidenceIds || []).join(', '))}${c.createdAt ? ' · ' + esc(fmtTime(c.createdAt).slice(0, 16)) : ''}</div>
         ${c.decision === 'pending' ? `
         <div class="row">
           <button class="btn primary small" data-cand="accept" data-id="${esc(c.id)}">${icon('circleCheck', 13)}采纳为 draft…</button>
           <button class="btn danger-ghost small" data-cand="reject" data-id="${esc(c.id)}">${icon('circleX', 13)}拒绝…</button>
           <div class="spacer"></div>
           <span class="mono small faint">操作写入审计 · 可追溯</span>
-        </div>` : `<div class="small faint">已裁决：${esc(c.decision)}${c.decisionReason ? ' · ' + esc(c.decisionReason) : ''}${c.decidedAt ? ' · ' + esc(String(c.decidedAt).slice(0, 16).replace('T', ' ')) : ''}</div>`}
+        </div>` : `<div class="small faint">已裁决：${esc(c.decision)}${c.decisionReason ? ' · ' + esc(c.decisionReason) : ''}${c.decidedAt ? ' · ' + esc(fmtTime(c.decidedAt).slice(0, 16)) : ''}</div>`}
       </div>`).join('')}
       </div>
       <div class="card" style="padding:0;overflow:hidden">${pagerBar('candidates', data.items.length, coffset, climit)}</div>

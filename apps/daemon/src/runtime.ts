@@ -21,7 +21,7 @@ import { DatabaseStore, type JobRecord } from '../../../packages/storage/src/ind
 import { startEmbedRpcServer, type EmbedRpcServer, type Embedder } from '../../../packages/embedding/src/index.js';
 import { semanticJobHandlers } from './semantic.js';
 import { consolidationJobHandlers } from './consolidation.js';
-import { MiningDraftDistiller, PolishService, LlmAdjudicator, createLlmProvider, metadataLlmBudgetState, withLlmBudget, type CandidatePolisher } from '../../../packages/distillation/src/index.js';
+import { MiningDraftDistiller, PolishService, LlmAdjudicator, configureMiningRules, createLlmProvider, metadataLlmBudgetState, resolveMiningRules, withLlmBudget, type CandidatePolisher } from '../../../packages/distillation/src/index.js';
 import {
   DaemonLease,
   stopRequested,
@@ -194,6 +194,7 @@ export class DaemonRuntime {
 }
 
 export function defaultJobHandlers(brainPath: string, database: DatabaseStore, config: ResolvedConfig): ReadonlyMap<string, DaemonJobHandler> {
+  configureMiningRules(config.mining);
   const audit = new SqliteAuditLog(database);
   const notifications = new NotificationService(database, audit);
   const llm = resolvedLlmConfig(config);
@@ -293,7 +294,7 @@ export function defaultJobHandlers(brainPath: string, database: DatabaseStore, c
       // Mining drafts are deterministic (L0); the LLM only polishes accepted knowledge (L2, later phase).
       await new AutomaticDistillationService(
         database,
-        new MiningDraftDistiller(),
+        new MiningDraftDistiller(resolveMiningRules(config.mining)),
         undefined,
         {
           audit,

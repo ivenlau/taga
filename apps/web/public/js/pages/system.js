@@ -180,6 +180,46 @@ function renderConfigTab(content, cfg) {
             }).join('')}
             </div>
           </div>`).join('')}
+          <div class="card" id="mining-rules-card">
+            <div class="card-head">${icon('filter', 15, 'var(--accent)')}
+              <h2>挖掘规则（L0 过滤）</h2><div class="spacer"></div>
+              <span class="small faint">正则每行一条 · 配置规则在内置规则之上追加</span></div>
+            <div class="cfg-grid">
+              <div class="cfg-row">
+                <div class="cfg-label">
+                  <div class="small" style="color:var(--text)">拦截规则 rejectPatterns</div>
+                  <div class="small faint">命中且段落无产出信号 → 丢弃（叙述开场 / 协议元文本 / changelog 统计 / 代码片段）</div>
+                </div>
+                <div class="cfg-control"><textarea id="mining-reject" class="code" style="min-height:110px" placeholder="每行一条正则，例如：^(?:The user|Let me )"></textarea></div>
+              </div>
+              <div class="cfg-row">
+                <div class="cfg-label">
+                  <div class="small" style="color:var(--text)">教训行标记 lessonLinePatterns</div>
+                  <div class="small faint">summary 优先提取命中此标记的行（lesson-first 策略）</div>
+                </div>
+                <div class="cfg-control"><textarea id="mining-lesson" class="code" style="min-height:110px" placeholder="每行一条正则，例如：应该|必须|根因|never|always"></textarea></div>
+              </div>
+            </div>
+            <div class="row" style="gap:12px;margin-top:10px;flex-wrap:wrap;align-items:center">
+              <span class="small faint">内置规则</span>
+              <select id="mining-builtin" style="width:90px"><option value="true">启用</option><option value="false">停用</option></select>
+              <span class="small faint">fact 字数上限</span>
+              <input id="mining-factmax" style="width:90px" value="300">
+              <span class="small faint">summary 策略</span>
+              <select id="mining-strategy" style="width:150px"><option value="lesson-first">lesson-first</option><option value="first-line">first-line</option></select>
+              <div class="spacer"></div>
+              <button class="btn primary" id="mining-save">保存规则</button>
+            </div>
+            <div style="margin-top:14px;border-top:1px solid var(--border-soft);padding-top:12px">
+              <div class="row" style="align-items:center">
+                <h2 style="font-size:14px">试跑沙盒</h2><div class="spacer"></div>
+                <span class="small faint">未保存的规则也生效</span>
+                <button class="btn" id="mining-run">试跑</button>
+              </div>
+              <textarea id="mining-sample" style="min-height:110px" placeholder="粘贴一段会话文本，看命中规则 / 是否拦截 / 生成的候选草稿…"></textarea>
+              <div id="mining-result" class="small faint" style="margin-top:8px">试跑结果将显示：信号类型、命中规则、是否拦截、草稿标题与摘要。</div>
+            </div>
+          </div>
         </div>
       </div>
       <div class="rail wide" style="overflow-y:auto">
@@ -295,6 +335,54 @@ function renderConfigTab(content, cfg) {
       PAGER.systemTab = 'config';
       renderSystem();
     } catch (error) { toast('danger', '保存失败', error.message); }
+  });
+
+  /* ---- 挖掘规则面板 + 试跑沙盒 ---- */
+  const mining = cfg.config.mining ?? {};
+  $('#mining-reject').value = (mining.rejectPatterns ?? []).join('\n');
+  $('#mining-lesson').value = (mining.lessonLinePatterns ?? []).join('\n');
+  $('#mining-builtin').value = String(mining.builtin ?? true);
+  $('#mining-factmax').value = String(mining.factMaxChars ?? 300);
+  $('#mining-strategy').value = mining.summaryStrategy ?? 'lesson-first';
+  const miningValues = () => ({
+    builtin: $('#mining-builtin').value === 'true',
+    rejectPatterns: $('#mining-reject').value.split('\n').map((line) => line.trim()).filter(Boolean),
+    lessonLinePatterns: $('#mining-lesson').value.split('\n').map((line) => line.trim()).filter(Boolean),
+    factMaxChars: Number($('#mining-factmax').value) || 300,
+    summaryStrategy: $('#mining-strategy').value,
+  });
+  $('#mining-save').addEventListener('click', async () => {
+    const values = miningValues();
+    const changes = {
+      'mining.builtin': values.builtin,
+      'mining.rejectPatterns': values.rejectPatterns,
+      'mining.lessonLinePatterns': values.lessonLinePatterns,
+      'mining.factMaxChars': values.factMaxChars,
+      'mining.summaryStrategy': values.summaryStrategy,
+    };
+    try {
+      await api('/api/config', { method: 'PUT', body: JSON.stringify({ changes, reason: 'mining rules updated via web workbench' }) });
+      toast('ok', '挖掘规则已保存', '下次 distill.auto（或 daemon 重启）后生效', '查看审计');
+      PAGER.systemTab = 'config';
+      renderSystem();
+    } catch (error) { toast('danger', '保存失败', error.message); }
+  });
+  $('#mining-run').addEventListener('click', async () => {
+    const text = $('#mining-sample').value.trim();
+    if (!text) { toast('warn', '内容为空', '先粘贴一段要试跑的文本'); return; }
+    try {
+      const data = await api('/api/mining/test', { method: 'POST', body: JSON.stringify({ text, ...miningValues() }) });
+      const p = data.preview;
+      $('#mining-result').innerHTML = `
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge ${p.wouldMine ? 'ok' : 'danger'}"><span class="dot"></span>${p.wouldMine ? '会挖出候选' : '会被拦截'}</span>
+          <span class="badge neutral">signal: ${esc(p.signal.kind)}</span>
+          <span class="mono small faint">flags: ${esc((p.signal.flags || []).join(' · ') || '—')}</span>
+          ${p.matchedRejectPattern ? `<span class="badge warn" title="${esc(p.matchedRejectPattern)}">命中拦截规则</span>` : ''}
+        </div>
+        <div class="code-block" style="white-space:pre-wrap">${esc(p.draft.title)}&#10;${esc(p.draft.summary)}</div>
+        ${(p.draft.facts || []).length > 0 ? `<div class="small faint" style="margin-top:6px">facts: ${esc(p.draft.facts.map((fact) => fact.text).join(' | '))}</div>` : ''}`;
+    } catch (error) { toast('danger', '试跑失败', error.message); }
   });
   refreshPanel();
 }

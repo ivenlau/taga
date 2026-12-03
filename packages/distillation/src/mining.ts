@@ -21,17 +21,90 @@ export interface EvidenceSignal {
   readonly flags: readonly string[];
 }
 
+/** User-tunable mining rules as they appear in config (plain regex strings). */
+export interface MiningRulesConfig {
+  /** Include the built-in reject/lesson patterns (default true; config patterns always append). */
+  readonly builtin?: boolean | undefined;
+  readonly rejectPatterns?: readonly string[] | undefined;
+  readonly lessonLinePatterns?: readonly string[] | undefined;
+  readonly factMaxChars?: number | undefined;
+  readonly summaryStrategy?: ('lesson-first' | 'first-line') | undefined;
+}
+
+export interface MiningRules {
+  readonly rejectPatterns: readonly RegExp[];
+  readonly lessonLinePatterns: readonly RegExp[];
+  readonly factMaxChars: number;
+  readonly summaryStrategy: 'lesson-first' | 'first-line';
+}
+
+/** Data-derived defaults: reject session narration, meta/protocol text, changelog stats, and code snippets. */
+const BUILTIN_REJECT_PATTERNS: readonly string[] = [
+  "^(?:The user (?:says|provided|asks|requested|wants)|Let me |Now (?:I |let me|execute|update|we )|I'll |I will |Wait[,:]|Hmm|Found (?:it|the)|Good:|OK[,!]|I have (?:enough|all|the))",
+  'Session started|No relevant memories matched|Per protocol|Append a short lesson|<system-reminder>',
+  '\\d+\\s+files? changed|insertions?\\D{0,4}deletions?|→\\s*origin|ahead/behind',
+  '^\\s*(?:#include|def |class |function |const \\w|import |from \\S+ import|"""|\'\'\'|SELECT \\S+ FROM|public |private |@\\w+)',
+];
+
+const BUILTIN_LESSON_PATTERNS: readonly string[] = [
+  '应该|必须|注意|根因|不要|别再|记住|规则|教训|never|always|must |should |instead|got mangled|workaround',
+];
+
 const NOISE_TYPE_RE = /"type"\s*:\s*"(?:token_usage_record|event_msg|file-history-snapshot|system|progress|heartbeat|queue-operation|queue_state|turn-context|telemetry)"/iu;
 
 const FLAG_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ['test-ref', /\b(?:tests?|vitest|pytest|jest|lint|build)\b[^{}\n]{0,80}\b(?:pass(?:ed)?|ok|succeed(?:ed)?|✓|green)\b/iu],
-  ['error', /\b(?:error|failed?|exception|traceback|EPERM|ENOENT|EACCES|ENOTEMPTY|EEXIST|ETIMEDOUT|ECONNREFUSED|ERR_[A-Z_]+|HTTP\s*[45]\d\d)\b/iu],
-  ['fix', /\b(?:fix(?:ed)?|resolv(?:ed|e)|workaround|solved?|修(?:复|好)|搞(?:定|好了))\b/iu],
+  // CJK alternatives sit outside \b guards: \b is ASCII-only and never matched Chinese markers before.
+  ['error', /\b(?:[A-Za-z]*Error|failed?|exception|traceback|EPERM|ENOENT|EACCES|ENOTEMPTY|EEXIST|ETIMEDOUT|ECONNREFUSED|ERR_[A-Z_]+|HTTP\s*[45]\d\d)\b|错误|报错|异常|失败/iu],
+  ['fix', /\b(?:fix(?:ed)?|resolv(?:ed|e)|workaround|solved?)\b|修(?:复|好)|搞(?:定|好了)|解决/iu],
   ['user-correction', /(?:不对|应该是|下次|以后|别再|不要再|应该用|wrong|don'?t|instead|from now on|should(?:n'?t)?\s+(?:use|do|run))/iu],
-  ['decision', /\b(?:decid(?:ed|e)|going with|settled on|let'?s use|采用|选用|决定|就用|定为)\b/iu],
+  ['decision', /\b(?:decid(?:ed|e)|going with|settled on|let'?s use)\b|采用|选用|决定|就用|定为/iu],
   ['env-fact', /(?:[A-Za-z]:\\|\/(?:home|usr|opt|var|mnt|Users)\/|\b(?:nvm|node|python|java|jdk|pnpm|npm)\s*v?\d+(?:\.\d+)*\b|\bv?\d+\.\d+\.\d+\b|version|版本|环境|路径)/iu],
   ['command', /\b(?:pnpm|npm|npx|yarn|bun|git|cargo|go|python3?|pip3?|docker|kubectl|tsc|vitest|eslint|powershell|bash)\b[^\s"'{}\\]*/iu],
 ];
+
+function compilePattern(source: string): RegExp | null {
+  try {
+    return new RegExp(source, 'ium');
+  } catch {
+    return null;
+  }
+}
+
+export function resolveMiningRules(config: MiningRulesConfig = {}): MiningRules {
+  const builtin = config.builtin ?? true;
+  return {
+    rejectPatterns: [...(builtin ? BUILTIN_REJECT_PATTERNS : []), ...(config.rejectPatterns ?? [])]
+      .map(compilePattern)
+      .filter((pattern): pattern is RegExp => pattern !== null),
+    lessonLinePatterns: [...(builtin ? BUILTIN_LESSON_PATTERNS : []), ...(config.lessonLinePatterns ?? [])]
+      .map(compilePattern)
+      .filter((pattern): pattern is RegExp => pattern !== null),
+    factMaxChars: config.factMaxChars ?? 300,
+    summaryStrategy: config.summaryStrategy ?? 'lesson-first',
+  };
+}
+
+/** Compile-check pattern strings; returns one message per invalid regex. */
+export function validateMiningPatterns(config: MiningRulesConfig): readonly string[] {
+  const errors: string[] = [];
+  for (const source of [...(config.rejectPatterns ?? []), ...(config.lessonLinePatterns ?? [])]) {
+    if (compilePattern(source) === null) errors.push(`invalid regex: ${source}`);
+  }
+  return errors;
+}
+
+let activeMiningRules: MiningRules = resolveMiningRules();
+
+/** Process-wide rules used when callers pass none; entry points configure this from config. */
+export function configureMiningRules(config: MiningRulesConfig): MiningRules {
+  activeMiningRules = resolveMiningRules(config);
+  return activeMiningRules;
+}
+
+export function miningRules(): MiningRules {
+  return activeMiningRules;
+}
 
 const PURE_PATH_RE = /^(?:[A-Za-z]:\\[^\s"'{}]+|\/(?:home|usr|opt|var|mnt|Users)\/[^\s"'{}]+)$/u;
 const PURE_COMMAND_RE = /^(?:pnpm|npm|npx|yarn|bun|git|cargo|go|python3?|pip3?|docker|kubectl|tsc|vitest|eslint|powershell|bash|cd)\s/u;
@@ -130,18 +203,35 @@ function collectStrings(value: unknown, out: string[], depth: number): void {
   }
 }
 
+/** First reject pattern (by source string) matching the text, or null. */
+export function matchedRejectPattern(text: string, rules: MiningRules = activeMiningRules): string | null {
+  for (const pattern of rules.rejectPatterns) {
+    if (pattern.test(text)) return pattern.source;
+  }
+  return null;
+}
+
 /**
  * First readable fragment of a segment. Plain text keeps the historical
  * first-line behaviour verbatim; JSON lines yield their most content-bearing
  * string value so a raw transcript line never becomes a memory summary.
+ * With `lesson-first` strategy, rejected lines are skipped and a line carrying
+ * lesson markers wins over the plain first line.
  */
-export function extractProseSummary(text: string): string {
-  for (const line of text.split(/\r?\n/u)) {
-    if (line.trim().length === 0) continue;
-    const trimmed = line.trim();
-    const fragment = trimmed.startsWith('{') || trimmed.startsWith('[')
-      ? bestJsonFragment(trimmed)
-      : trimmed;
+export function extractProseSummary(text: string, rules: MiningRules = activeMiningRules): string {
+  const lines = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
+  const usable = lines.filter((line) => matchedRejectPattern(line, rules) === null);
+  const candidates = usable.length === 0 ? lines : usable;
+  if (rules.summaryStrategy === 'lesson-first') {
+    for (const line of candidates) {
+      if (line.length < 12 || line.startsWith('{') || line.startsWith('[')) continue;
+      if (rules.lessonLinePatterns.some((pattern) => pattern.test(line))) return line.slice(0, 240);
+    }
+  }
+  for (const line of candidates) {
+    const fragment = line.startsWith('{') || line.startsWith('[')
+      ? bestJsonFragment(line)
+      : line;
     if (fragment !== undefined && fragment.length > 0 && !fragment.trimStart().startsWith('{') && !fragment.trimStart().startsWith('[')) {
       return fragment.slice(0, 240);
     }
@@ -178,7 +268,7 @@ function bestJsonFragment(line: string): string | undefined {
   }
 }
 
-export function classifyEvidenceSignal(text: string): EvidenceSignal {
+export function classifyEvidenceSignal(text: string, rules: MiningRules = activeMiningRules): EvidenceSignal {
   const shape = recordShape(text);
   const prose = flagProse(text);
   let flags = FLAG_PATTERNS.filter(([, pattern]) => pattern.test(prose)).map(([name]) => name);
@@ -190,8 +280,14 @@ export function classifyEvidenceSignal(text: string): EvidenceSignal {
   if (has('test-ref') || has('user-correction') || has('decision') || (has('error') && has('fix'))) {
     return { kind: 'outcome', flags };
   }
+  // Reject patterns only suppress segments without an outcome signal, so a real
+  // fix report carrying changelog stats still survives.
+  const rejectedBy = matchedRejectPattern(prose, rules);
+  if (rejectedBy !== null) return { kind: 'noise', flags: [...flags, 'rejected'] };
   if (NOISE_TYPE_RE.test(text) || shape.plumbing) return { kind: 'noise', flags };
-  if ((has('env-fact') || has('command')) && (shape.role === 'user' || shape.role === 'assistant')) {
+  // A "fact" must be a short factual statement; long narration that merely
+  // mentions a path or command no longer qualifies (configurable via factMaxChars).
+  if ((has('env-fact') || has('command')) && (shape.role === 'user' || shape.role === 'assistant') && prose.length <= rules.factMaxChars) {
     return { kind: 'fact', flags };
   }
   return { kind: 'instruction', flags };
@@ -199,11 +295,11 @@ export function classifyEvidenceSignal(text: string): EvidenceSignal {
 
 const KIND_RANK: Readonly<Record<EvidenceSignalKind, number>> = { noise: 0, instruction: 1, fact: 2, outcome: 3 };
 
-export function classifySegment(events: readonly Pick<EvidenceEvent, 'payload'>[]): EvidenceSignal {
+export function classifySegment(events: readonly Pick<EvidenceEvent, 'payload'>[], rules: MiningRules = activeMiningRules): EvidenceSignal {
   let best: EvidenceSignal = { kind: 'noise', flags: [] };
   const flags = new Set<string>();
   for (const event of events) {
-    const signal = classifyEvidenceSignal(event.payload.text ?? event.payload.summary);
+    const signal = classifyEvidenceSignal(event.payload.text ?? event.payload.summary, rules);
     for (const flag of signal.flags) flags.add(flag);
     if (KIND_RANK[signal.kind] > KIND_RANK[best.kind]) best = signal;
   }
@@ -253,10 +349,10 @@ function clipTitle(value: string, max: number): string {
   return (cut > max * 0.5 ? head.slice(0, cut) : head).trim();
 }
 
-export function buildMiningDraft(observation: Observation, evidence: readonly EvidenceEvent[]): MiningDraft {
+export function buildMiningDraft(observation: Observation, evidence: readonly EvidenceEvent[], rules: MiningRules = activeMiningRules): MiningDraft {
   const text = evidence.map((event) => event.payload.text ?? event.payload.summary).join('\n');
-  const signal = classifySegment(evidence);
-  const fragment = extractProseSummary(text);
+  const signal = classifySegment(evidence, rules);
+  const fragment = extractProseSummary(text, rules);
   const facts = extractDraftFacts(evidence);
   const errorFact = facts.find((fact) => fact.text.startsWith('错误码'));
   const has = (name: string): boolean => signal.flags.includes(name);
@@ -287,11 +383,13 @@ export function memoryTypeForObservation(kind: Observation['kind']): MemoryType 
 
 /** Deterministic template distiller for mined segments; never touches an LLM. */
 export class MiningDraftDistiller implements Distiller {
+  constructor(private readonly rules: MiningRules = activeMiningRules) {}
+
   distill(input: DistillationInput): Promise<Candidate> {
     const first = input.evidence[0];
     if (first === undefined) throw new Error('evidence is required');
-    const draft = buildMiningDraft(input.observation, input.evidence);
-    const signal = classifySegment(input.evidence);
+    const draft = buildMiningDraft(input.observation, input.evidence, this.rules);
+    const signal = classifySegment(input.evidence, this.rules);
     const confidence = Math.min(0.9, 0.6 + (signal.flags.includes('test-ref') ? 0.1 : 0) + (signal.flags.includes('fix') ? 0.1 : 0));
     return Promise.resolve(parseCandidate({
       id: `candidate-${randomUUID()}`,
@@ -333,4 +431,25 @@ function uniqueEvidenceRefs(evidence: readonly EvidenceEvent[]) {
   return evidence
     .flatMap((event) => event.refs)
     .filter((ref, index, refs) => refs.findIndex((item) => item.kind === ref.kind && item.locator === ref.locator) === index);
+}
+
+export interface MiningPreview {
+  readonly signal: EvidenceSignal;
+  /** Whether the distillation gate would accept this segment (outcome or fact). */
+  readonly wouldMine: boolean;
+  readonly matchedRejectPattern: string | null;
+  readonly draft: MiningDraft;
+}
+
+/** Sandbox entry: classify one text block and show the draft it would (not) produce. */
+export function previewMining(text: string, rules: MiningRules = activeMiningRules): MiningPreview {
+  const event = { id: 'preview-evidence', payload: { text } } as EvidenceEvent;
+  const observation = { id: 'preview-observation', kind: 'exploration' } as Observation;
+  const signal = classifyEvidenceSignal(text, rules);
+  return {
+    signal,
+    wouldMine: signal.kind === 'outcome' || signal.kind === 'fact',
+    matchedRejectPattern: matchedRejectPattern(flagProse(text), rules),
+    draft: buildMiningDraft(observation, [event], rules),
+  };
 }
