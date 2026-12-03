@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { readdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DatabaseStore, contentHash, writeMarkdownDocument } from '../packages/storage/src/index.js';
@@ -534,6 +534,20 @@ describe('web workbench API', () => {
 
     const audit = await call('/api/audit?eventType=config');
     expect((audit.data as { items: unknown[] }).items.length).toBeGreaterThan(0);
+  });
+
+  it('creates the config directory when saving to a TAGA_CONFIG path that does not exist yet', async () => {
+    const configPath = join(fixture.path, 'roaming', 'taga', 'config.yaml');
+    const previous = process.env.TAGA_CONFIG;
+    process.env.TAGA_CONFIG = configPath;
+    try {
+      const updated = await call('/api/config', { method: 'PUT', body: JSON.stringify({ changes: { 'reflection.windowDays': 7 }, reason: 'regression' }) });
+      expect(updated.status).toBe(200);
+      expect(await readFile(configPath, 'utf8')).toContain('windowDays');
+    } finally {
+      if (previous === undefined) delete process.env.TAGA_CONFIG;
+      else process.env.TAGA_CONFIG = previous;
+    }
   });
 
   it('manages llm budget config and reports llm usage', async () => {

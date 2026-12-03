@@ -1027,6 +1027,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
 
   async function writeConfigFile(configPath: string, file: Record<string, unknown>, reason: string, payload: Record<string, unknown>): Promise<void> {
     await copyFile(configPath, `${configPath}.bak`).catch(() => undefined);
+    mkdirSync(dirname(configPath), { recursive: true });
     await writeFile(configPath, yamlStringify(file, { lineWidth: 120 }), 'utf8');
     const database = openDatabase();
     try {
