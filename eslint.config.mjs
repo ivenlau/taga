@@ -31,6 +31,8 @@ export default tseslint.config(
         Blob: 'readonly',
         URL: 'readonly',
         console: 'readonly',
+        Event: 'readonly',
+        MutationObserver: 'readonly',
       },
     },
   },

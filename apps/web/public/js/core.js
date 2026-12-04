@@ -200,4 +200,54 @@ export function setNavCounts(review, garden) {
   $('#nav-garden-count').textContent = garden > 0 ? String(garden) : '';
 }
 
+/* ---------- ui select：原生 select 增强为主题下拉样式 ---------- */
+export function enhanceSelects(root = document) {
+  root.querySelectorAll('select:not([data-dd])').forEach((select) => {
+    select.setAttribute('data-dd', '1');
+    const wrap = document.createElement('div');
+    wrap.className = 'ui-dd';
+    for (const prop of ['width', 'maxWidth', 'flex']) {
+      if (select.style[prop]) wrap.style[prop] = select.style[prop];
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ui-dd-btn';
+    if (select.style.height) btn.style.height = select.style.height;
+    if (select.title) btn.title = select.title;
+    const menu = document.createElement('div');
+    menu.className = 'ui-dd-menu';
+    const render = () => {
+      btn.innerHTML = `<span class="name">${esc(select.selectedOptions[0]?.textContent ?? '')}</span>${icon('chevronDown', 13)}`;
+      menu.innerHTML = [...select.options]
+        .map((option) => `<div class="ui-dd-item${option.selected ? ' on' : ''}" data-val="${esc(option.value)}"><span class="name">${esc(option.textContent)}</span></div>`)
+        .join('');
+    };
+    render();
+    select.style.display = 'none';
+    select.parentNode.insertBefore(wrap, select);
+    wrap.appendChild(btn);
+    wrap.appendChild(menu);
+    wrap.appendChild(select);
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (select.disabled) return;
+      document.querySelectorAll('.ui-dd.open').forEach((other) => { if (other !== wrap) other.classList.remove('open'); });
+      render();
+      wrap.classList.toggle('open');
+    });
+    menu.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-val]');
+      if (!item) return;
+      select.value = item.dataset.val;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      wrap.classList.remove('open');
+    });
+    select.addEventListener('change', render);
+  });
+}
+
+document.addEventListener('click', () => {
+  document.querySelectorAll('.ui-dd.open').forEach((wrap) => wrap.classList.remove('open'));
+});
+
 /* ---------- S2 记忆库 ---------- */

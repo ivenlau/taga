@@ -65,7 +65,7 @@ describe('web workbench API', () => {
     expect(response.status).toBe(200);
     const data = response.data as { themes: unknown[]; default: string };
     expect(data.themes).toHaveLength(8);
-    expect(data.default).toBe('morandi');
+    expect(data.default).toBe('forest');
     const ids = data.themes.map((theme) => (theme as { id: string }).id);
     expect(ids).toEqual(expect.arrayContaining(['macaron', 'morandi', 'maillard', 'forest', 'ocean', 'terracotta', 'lavender', 'graphite']));
   });

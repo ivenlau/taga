@@ -1,12 +1,12 @@
 :root {
-  --bg: #F1EEE8; --surface: #FAF8F3; --surface-elevated: #FFFFFF; --input: #E9E3DA;
-  --border: #DDD6CC; --border-soft: #DDD6CC88;
-  --text: #45423D; --text-muted: #837D74; --text-faint: #A39C92;
-  --accent: #A9827B; --accent-soft: #A9827B2E;
-  --ok: #8E9B8C; --ok-soft: #8E9B8C2E;
-  --info: #7E8CA0; --info-soft: #7E8CA02E;
-  --warn: #C4A77D; --warn-soft: #C4A77D2E;
-  --danger: #B5776B; --danger-soft: #B5776B2E;
+  --bg: #F5F4F2; --surface: #FCFBFA; --surface-elevated: #FFFFFF; --input: #ECEBE8;
+  --border: #DEDCD8; --border-soft: #DEDCD8AA;
+  --text: #3A3A38; --text-muted: #87857F; --text-faint: #AAA8A2;
+  --accent: #5C5A56; --accent-soft: #5C5A562E;
+  --ok: #6FBEA4; --ok-soft: #6FBEA42E;
+  --info: #8FAFD8; --info-soft: #8FAFD82E;
+  --warn: #E8BC62; --warn-soft: #E8BC622E;
+  --danger: #DE7065; --danger-soft: #DE70652E;
   --on-accent: #FFFFFF;
 }
 
@@ -475,31 +475,37 @@ td.mono, th.mono { font-family: "JetBrains Mono", Consolas, monospace; font-size
 }
 .top-search button:hover { filter: brightness(1.06); }
 
-/* ---------- 主题下拉（自定义，非原生 select） ---------- */
+/* ---------- 自定义下拉（主题下拉与全站 select 共用同一套样式） ---------- */
 .theme-dd { position: relative; flex: none; }
-.theme-dd-btn {
+.ui-dd { position: relative; }
+.theme-dd-btn, .ui-dd-btn {
   display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border-radius: 999px;
   border: 1px solid var(--border-soft); background: var(--surface); color: var(--text-muted);
   font-family: "JetBrains Mono", Consolas, monospace; font-size: 12px; cursor: pointer;
 }
-.theme-dd-btn:hover { background: var(--accent-soft); color: var(--text); }
+.ui-dd-btn { width: 100%; justify-content: space-between; }
+.theme-dd-btn:hover, .ui-dd-btn:hover { background: var(--accent-soft); color: var(--text); }
+.ui-dd-btn .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .theme-dd-btn .swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--border-soft); flex: none; }
-.theme-dd-menu {
-  position: absolute; right: 0; top: calc(100% + 8px); width: 196px; display: none;
+.theme-dd-menu, .ui-dd-menu {
+  position: absolute; top: calc(100% + 8px); width: max-content; min-width: 100%; max-width: 320px; display: none;
   flex-direction: column; gap: 2px; padding: 6px; z-index: 40;
   background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 12px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .22); max-height: 60vh; overflow-y: auto;
 }
-.theme-dd.open .theme-dd-menu { display: flex; }
-.theme-dd-item {
+.theme-dd-menu { right: 0; }
+.ui-dd-menu { left: 0; }
+.theme-dd.open .theme-dd-menu, .ui-dd.open .ui-dd-menu { display: flex; }
+.theme-dd-item, .ui-dd-item {
   display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
 }
-.theme-dd-item:hover { background: var(--accent-soft); }
-.theme-dd-item.on { background: var(--accent-soft); }
+.theme-dd-item:hover, .ui-dd-item:hover { background: var(--accent-soft); }
+.theme-dd-item.on, .ui-dd-item.on { background: var(--accent-soft); }
 .theme-dd-item .swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--border-soft); flex: none; }
-.theme-dd-item .name { flex: 1; font-size: 12px; color: var(--text); }
-.theme-dd-item .mode { font-family: "JetBrains Mono", Consolas, monospace; font-size: 10px; color: var(--text-faint); }
-.theme-dd-item.on .name { font-weight: 600; }
+.theme-dd-item .name, .ui-dd-item .name {
+  flex: 1; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.theme-dd-item.on .name, .ui-dd-item.on .name { font-weight: 600; }
 
 /* ---------- 响应式断点 ---------- */
 @media (max-width: 1280px) {

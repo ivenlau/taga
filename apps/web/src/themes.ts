@@ -29,9 +29,22 @@ export interface ThemeDefinition {
   readonly colors: ThemeColors;
 }
 
-export const DEFAULT_THEME_ID = 'morandi';
+export const DEFAULT_THEME_ID = 'forest';
 
 export const THEMES: readonly ThemeDefinition[] = [
+  {
+    id: 'forest',
+    name: '素墨灰',
+    mode: 'light',
+    description: '黑白灰素色 + 柔彩状态色，极简克制、纸墨质感',
+    colors: {
+      bg: '#F5F4F2', surface: '#FCFBFA', surfaceElevated: '#FFFFFF', input: '#ECEBE8',
+      border: '#DEDCD8', borderSoft: '#DEDCD8AA', text: '#3A3A38', textMuted: '#87857F', textFaint: '#AAA8A2',
+      accent: '#5C5A56', accentSoft: '#5C5A562E', ok: '#6FBEA4', okSoft: '#6FBEA42E',
+      info: '#8FAFD8', infoSoft: '#8FAFD82E', warn: '#E8BC62', warnSoft: '#E8BC622E',
+      danger: '#DE7065', dangerSoft: '#DE70652E', onAccent: '#FFFFFF',
+    },
+  },
   {
     id: 'macaron',
     name: '马卡龙',
@@ -69,19 +82,6 @@ export const THEMES: readonly ThemeDefinition[] = [
       accent: '#CC8A55', accentSoft: '#CC8A552E', ok: '#77C4A8', okSoft: '#77C4A82E',
       info: '#B49BD8', infoSoft: '#B49BD82E', warn: '#EFC06E', warnSoft: '#EFC06E2E',
       danger: '#E2736C', dangerSoft: '#E2736C2E', onAccent: '#4E3B2C',
-    },
-  },
-  {
-    id: 'forest',
-    name: '素墨灰',
-    mode: 'light',
-    description: '黑白灰素色 + 柔彩状态色，极简克制、纸墨质感',
-    colors: {
-      bg: '#F5F4F2', surface: '#FCFBFA', surfaceElevated: '#FFFFFF', input: '#ECEBE8',
-      border: '#DEDCD8', borderSoft: '#DEDCD8AA', text: '#3A3A38', textMuted: '#87857F', textFaint: '#AAA8A2',
-      accent: '#5C5A56', accentSoft: '#5C5A562E', ok: '#6FBEA4', okSoft: '#6FBEA42E',
-      info: '#8FAFD8', infoSoft: '#8FAFD82E', warn: '#E8BC62', warnSoft: '#E8BC622E',
-      danger: '#DE7065', dangerSoft: '#DE70652E', onAccent: '#FFFFFF',
     },
   },
   {

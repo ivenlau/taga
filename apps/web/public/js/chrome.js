@@ -1,4 +1,4 @@
-import { $, api, esc, state } from './core.js';
+import { $, api, enhanceSelects, esc, state } from './core.js';
 import { route } from '../app.js';
 
 
@@ -32,7 +32,6 @@ export async function initChrome() {
     <div class="theme-dd-item" data-theme-id="${esc(t.id)}" role="option">
       <span class="swatch" style="background:${esc(t.colors.accent)}"></span>
       <span class="name">${esc(t.name)}</span>
-      <span class="mode">${t.mode === 'dark' ? '深色' : '浅色'}</span>
     </div>`).join('');
   $('#theme-dd-btn').addEventListener('click', (event) => {
     event.stopPropagation();
@@ -68,6 +67,9 @@ export async function initChrome() {
   searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') runTopSearch();
   });
+
+  enhanceSelects();
+  new MutationObserver(() => enhanceSelects()).observe(document.body, { childList: true, subtree: true });
 }
 
 /* ---------- ui atoms ---------- */
