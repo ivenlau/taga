@@ -73,15 +73,15 @@ export const THEMES: readonly ThemeDefinition[] = [
   },
   {
     id: 'forest',
-    name: '森林苔绿',
+    name: '素墨灰',
     mode: 'light',
-    description: '晨雾白底 + 苔绿 / 抹茶，清新自然、通透呼吸感',
+    description: '黑白灰素色 + 柔彩状态色，极简克制、纸墨质感',
     colors: {
-      bg: '#F2F6EF', surface: '#FBFDF8', surfaceElevated: '#FFFFFF', input: '#E7EFE2',
-      border: '#D8E3D2', borderSoft: '#D8E3D2AA', text: '#3D4A3E', textMuted: '#7F8F7D', textFaint: '#A2B09E',
-      accent: '#7FA883', accentSoft: '#7FA8832E', ok: '#58B8A0', okSoft: '#58B8A02E',
-      info: '#A99BD6', infoSoft: '#A99BD62E', warn: '#E8BC62', warnSoft: '#E8BC622E',
-      danger: '#E07267', dangerSoft: '#E072672E', onAccent: '#FFFFFF',
+      bg: '#F5F4F2', surface: '#FCFBFA', surfaceElevated: '#FFFFFF', input: '#ECEBE8',
+      border: '#DEDCD8', borderSoft: '#DEDCD8AA', text: '#3A3A38', textMuted: '#87857F', textFaint: '#AAA8A2',
+      accent: '#5C5A56', accentSoft: '#5C5A562E', ok: '#6FBEA4', okSoft: '#6FBEA42E',
+      info: '#8FAFD8', infoSoft: '#8FAFD82E', warn: '#E8BC62', warnSoft: '#E8BC622E',
+      danger: '#DE7065', dangerSoft: '#DE70652E', onAccent: '#FFFFFF',
     },
   },
   {
