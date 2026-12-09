@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseStore } from '../../storage/src/index.js';
-import type { AuditInput, AuditLog, AuditRecord } from './governance.js';
+import type { AuditInput, AuditLog, AuditQuery, AuditRecord } from './governance.js';
 
 export class SqliteAuditLog implements AuditLog {
   constructor(private readonly database: DatabaseStore) {}
@@ -37,8 +37,12 @@ export class SqliteAuditLog implements AuditLog {
     return Promise.resolve(hashedRecord);
   }
 
-  list(filter?: { readonly subjectId?: string }): Promise<AuditRecord[]> {
-    const records = this.database.listAuditEvents(filter?.subjectId).map((event) => {
+  count(filter?: AuditQuery): Promise<number> {
+    return Promise.resolve(this.database.countAuditEvents(filter ?? {}));
+  }
+
+  list(filter?: AuditQuery): Promise<AuditRecord[]> {
+    const records = this.database.listAuditEvents(filter ?? {}).map((event) => {
       const parsed: unknown = JSON.parse(event.payload);
       const payload = isRecord(parsed) ? { ...parsed } : {};
       const reasonValue = payload.reason;

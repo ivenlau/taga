@@ -87,7 +87,7 @@ export class BrainBrowser {
       .filter(({ memory }) => browseable(memory))
       .filter(({ memory }, index, all) => all.findIndex((candidate) => candidate.memory.id === memory.id) === index)
       .map(({ memory }) => ({ id: memory.id, type: memory.type, title: memory.title, relationship: relation(record.memory, memory) }));
-    const audit = this.database.listAuditEvents(id)
+    const audit = this.database.listAuditEvents({ subjectId: id })
       .map((event) => {
         const reason = readReason(event.payload);
         return {

@@ -31,9 +31,21 @@ export interface AuditRecord extends AuditInput {
   readonly prevHash?: string;
 }
 
+export interface AuditQuery {
+  readonly subjectId?: string;
+  readonly actor?: string;
+  /** Case-sensitive substring match on eventType. */
+  readonly eventType?: string;
+  /** Inclusive lower bound on occurredAt. */
+  readonly since?: string;
+  readonly order?: 'asc' | 'desc';
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
 export interface AuditLog {
   append(input: AuditInput): Promise<AuditRecord>;
-  list(filter?: { readonly subjectId?: string }): Promise<AuditRecord[]>;
+  list(filter?: AuditQuery): Promise<AuditRecord[]>;
 }
 
 export interface LifecycleActor {

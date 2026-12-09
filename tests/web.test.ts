@@ -165,7 +165,9 @@ describe('web workbench API', () => {
     expect((confirmed.data as { memory: { status: string } }).memory.status).toBe('forgotten');
 
     const detail = await call(`/api/memories/${id}`);
-    const audit = (detail.data as { audit: { eventType: string }[] }).audit;
+    expect(detail.status).toBe(200);
+    const auditPage = await call(`/api/memories/${id}/audit`);
+    const audit = (auditPage.data as { items: { eventType: string }[] }).items;
     expect(audit.some((event) => event.eventType.includes('forget'))).toBe(true);
   });
 
@@ -305,11 +307,119 @@ describe('web workbench API', () => {
     expect(events).toContain('pack.remove');
   });
 
-  it('returns related memories on detail', async () => {
+  it('serves related memories from their own endpoint and keeps the legacy detail bundle', async () => {
     const memory = await createDraft();
-    const detail = await call(`/api/memories/${memory.id as string}`);
+    const id = memory.id as string;
+    const detail = await call(`/api/memories/${id}`);
     expect(detail.status).toBe(200);
-    expect(Array.isArray((detail.data as { related: unknown[] }).related)).toBe(true);
+    expect((detail.data as { related?: unknown }).related).toBeUndefined();
+    expect((detail.data as { audit?: unknown }).audit).toBeUndefined();
+
+    const related = await call(`/api/memories/${id}/related`);
+    expect(related.status).toBe(200);
+    expect(Array.isArray((related.data as { items: unknown[] }).items)).toBe(true);
+
+    const bundled = await call(`/api/memories/${id}?include=audit,related,dedup`);
+    expect(Array.isArray((bundled.data as { related: unknown[] }).related)).toBe(true);
+    expect(Array.isArray((bundled.data as { audit: unknown[] }).audit)).toBe(true);
+    expect('dedup' in (bundled.data as Record<string, unknown>)).toBe(true);
+  });
+
+  it('serves memory detail sub-panels with pagination', async () => {
+    const memory = await createDraft();
+    const id = memory.id as string;
+    const auditPage = await call(`/api/memories/${id}/audit?limit=1&offset=0`);
+    expect(auditPage.status).toBe(200);
+    const audit = auditPage.data as { items: unknown[]; total: number; offset: number; limit: number };
+    expect(audit.limit).toBe(1);
+    expect(audit.items.length).toBeLessThanOrEqual(1);
+    expect(audit.total).toBeGreaterThanOrEqual(1);
+
+    const dedup = await call(`/api/memories/${id}/dedup`);
+    expect(dedup.status).toBe(200);
+    expect('dedup' in (dedup.data as Record<string, unknown>)).toBe(true);
+
+    const missing = await call('/api/memories/unknown-memory-id/related');
+    expect(missing.status).toBe(404);
+  });
+
+  it('serves overview, system and sessions panels from separate endpoints', async () => {
+    const backlog = await call('/api/overview/backlog?limit=5');
+    expect(backlog.status).toBe(200);
+    const backlogData = backlog.data as { items: unknown[]; total: number; offset: number; limit: number };
+    expect(backlogData.limit).toBe(5);
+    expect(Array.isArray(backlogData.items)).toBe(true);
+    expect(typeof backlogData.total).toBe('number');
+
+    const semantic = await call('/api/system/semantic');
+    expect(semantic.status).toBe(200);
+    expect((semantic.data as { semantic: { indexStatus: string } }).semantic.indexStatus).toBeTruthy();
+
+    const observations = await call('/api/sessions/observations?limit=1');
+    expect(observations.status).toBe(200);
+    const obs = observations.data as { items: unknown[]; total: number };
+    expect(obs.items.length).toBeLessThanOrEqual(1);
+    expect(typeof obs.total).toBe('number');
+
+    const cursors = await call('/api/sessions/cursors');
+    expect(cursors.status).toBe(200);
+    expect(Array.isArray((cursors.data as { items: unknown[] }).items)).toBe(true);
+  });
+
+  it('serves garden proposals in brief list form and 404s unknown ids', async () => {
+    const brief = await call('/api/garden?brief=true');
+    expect(brief.status).toBe(200);
+    for (const proposal of (brief.data as { proposals: Record<string, unknown>[] }).proposals) {
+      expect(proposal.memories).toBeUndefined();
+      expect(proposal.llm).toBeUndefined();
+      expect(proposal.adjudication).toBeUndefined();
+    }
+    const missing = await call('/api/garden/garden-does-not-exist');
+    expect(missing.status).toBe(404);
+  });
+
+  it('pages jobs and candidates and filters audit events in SQL', async () => {
+    const jobsPage = await call('/api/jobs?limit=1&offset=0');
+    expect(jobsPage.status).toBe(200);
+    const jobs = jobsPage.data as { items: unknown[]; total: number };
+    expect(jobs.items.length).toBeLessThanOrEqual(1);
+    expect(typeof jobs.total).toBe('number');
+
+    const candPage = await call('/api/candidates?limit=1&offset=0');
+    expect(candPage.status).toBe(200);
+    const candidates = candPage.data as { items: unknown[]; counts: Record<string, number>; filteredTotal: number };
+    expect(candidates.items.length).toBeLessThanOrEqual(1);
+    expect(candidates.counts).toBeDefined();
+    expect(typeof candidates.filteredTotal).toBe('number');
+
+    const memory = await createDraft();
+    const id = memory.id as string;
+    const firstPage = await call(`/api/audit?subject=${id}&limit=1&offset=0`);
+    const first = firstPage.data as { items: { subjectId: string }[]; total: number; limit: number };
+    expect(first.limit).toBe(1);
+    expect(first.items.every((item) => item.subjectId === id)).toBe(true);
+    const full = await call(`/api/audit?subject=${id}`);
+    const fullData = full.data as { items: unknown[]; total: number };
+    expect(fullData.total).toBe(first.total);
+    expect(fullData.items.length).toBe(first.total);
+
+    const filtered = await call('/api/audit?eventType=memory.created');
+    const filteredItems = (filtered.data as { items: { eventType: string }[] }).items;
+    expect(filteredItems.length).toBeGreaterThan(0);
+    expect(filteredItems.every((item) => item.eventType.includes('memory.created'))).toBe(true);
+  });
+
+  it('explains excluded draft matches in a single search call', async () => {
+    const memory = await createDraft();
+    const plain = await call('/api/search?q=sqlite');
+    expect((plain.data as { excluded?: unknown }).excluded).toBeUndefined();
+
+    const explained = await call('/api/search?q=sqlite&explain=true');
+    expect(explained.status).toBe(200);
+    const excluded = (explained.data as { excluded: { items: { id: string }[]; total: number } }).excluded;
+    expect(excluded.items.map((item) => item.id)).toContain(memory.id);
+    expect(excluded.total).toBe(excluded.items.length);
+    expect((explained.data as { items: unknown[] }).items).toHaveLength(0);
   });
 
   it('retries failed jobs into a fresh queued job', async () => {

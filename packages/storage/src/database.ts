@@ -88,6 +88,26 @@ export interface AuditEventInput {
 
 export type StoredAuditEvent = AuditEventInput;
 
+export interface AuditEventQuery {
+  readonly subjectId?: string;
+  readonly actor?: string;
+  /** Case-sensitive substring match on event_type. */
+  readonly eventType?: string;
+  /** Inclusive lower bound on occurred_at. */
+  readonly since?: string;
+  readonly order?: 'asc' | 'desc';
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface JobQuery {
+  readonly status?: string;
+  readonly kind?: string;
+  readonly order?: 'id' | 'newest';
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
 export interface StoredCursor {
   readonly offset: number;
   readonly sourceVersion: string;
@@ -346,11 +366,44 @@ export class DatabaseStore {
       .map((row) => JSON.parse((row as { payload: string }).payload) as MemoryIndexEntry);
   }
 
-  listJobs(): readonly JobRecord[] {
+  listJobs(options: JobQuery = {}): readonly JobRecord[] {
+    const where = this.jobWhereClause(options);
     return this.database
-      .prepare('SELECT * FROM jobs ORDER BY id')
-      .all()
+      .prepare(`SELECT * FROM jobs${where.sql} ORDER BY ${options.order === 'newest' ? 'rowid DESC' : 'id'}${this.pagingClause(options)}`)
+      .all(...where.params, ...this.pagingParams(options))
       .map((row) => toJobRecord(row as JobRow));
+  }
+
+  countJobs(options: JobQuery = {}): number {
+    const where = this.jobWhereClause(options);
+    const row = this.database.prepare(`SELECT COUNT(*) AS n FROM jobs${where.sql}`).get(...where.params) as { n: number };
+    return row.n;
+  }
+
+  jobStatusCounts(): Readonly<Record<string, number>> {
+    const rows = this.database
+      .prepare('SELECT status, COUNT(*) AS n FROM jobs GROUP BY status')
+      .all() as Array<{ status: string; n: number }>;
+    return Object.fromEntries(rows.map((row) => [row.status, row.n]));
+  }
+
+  countMemories(): number {
+    const row = this.database.prepare('SELECT COUNT(*) AS n FROM memories').get() as { n: number };
+    return row.n;
+  }
+
+  private jobWhereClause(options: JobQuery): { sql: string; params: unknown[] } {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (options.status !== undefined) {
+      clauses.push('status = ?');
+      params.push(options.status);
+    }
+    if (options.kind !== undefined) {
+      clauses.push('kind = ?');
+      params.push(options.kind);
+    }
+    return { sql: clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`, params };
   }
 
   saveEvidence(event: EvidenceEvent): boolean {
@@ -600,10 +653,11 @@ export class DatabaseStore {
     return new Map(rows.map((row) => [row.id, row.n]));
   }
 
-  listAuditEvents(subjectId?: string): readonly StoredAuditEvent[] {
+  listAuditEvents(filter: AuditEventQuery = {}): readonly StoredAuditEvent[] {
+    const where = this.auditWhereClause(filter);
     return this.database
-      .prepare(`SELECT id, event_type, actor, actor_id, subject_type, subject_id, event_hash, prev_hash, payload, occurred_at FROM audit_events${subjectId === undefined ? '' : ' WHERE subject_id = ?'} ORDER BY rowid`)
-      .all(...(subjectId === undefined ? [] : [subjectId]))
+      .prepare(`SELECT id, event_type, actor, actor_id, subject_type, subject_id, event_hash, prev_hash, payload, occurred_at FROM audit_events${where.sql} ORDER BY rowid ${filter.order === 'desc' ? 'DESC' : 'ASC'}${this.pagingClause(filter)}`)
+      .all(...where.params, ...this.pagingParams(filter))
       .map((row) => {
         const value = row as {
           id: string;
@@ -630,6 +684,49 @@ export class DatabaseStore {
           occurredAt: value.occurred_at,
         };
       });
+  }
+
+  countAuditEvents(filter: AuditEventQuery = {}): number {
+    const where = this.auditWhereClause(filter);
+    const row = this.database.prepare(`SELECT COUNT(*) AS n FROM audit_events${where.sql}`).get(...where.params) as { n: number };
+    return row.n;
+  }
+
+  private auditWhereClause(filter: AuditEventQuery): { sql: string; params: unknown[] } {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter.subjectId !== undefined) {
+      clauses.push('subject_id = ?');
+      params.push(filter.subjectId);
+    }
+    if (filter.actor !== undefined) {
+      clauses.push('actor = ?');
+      params.push(filter.actor);
+    }
+    if (filter.eventType !== undefined) {
+      // instr() is a case-sensitive substring match, mirroring String.includes semantics.
+      clauses.push('instr(event_type, ?) > 0');
+      params.push(filter.eventType);
+    }
+    if (filter.since !== undefined) {
+      clauses.push('occurred_at >= ?');
+      params.push(filter.since);
+    }
+    return { sql: clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`, params };
+  }
+
+  private pagingClause(options: { readonly limit?: number; readonly offset?: number }): string {
+    let sql = '';
+    if (options.limit !== undefined) sql += ' LIMIT ?';
+    if (options.offset !== undefined) sql += `${sql === '' ? ' LIMIT -1' : ''} OFFSET ?`;
+    return sql;
+  }
+
+  private pagingParams(options: { readonly limit?: number; readonly offset?: number }): number[] {
+    const params: number[] = [];
+    if (options.limit !== undefined) params.push(Math.max(0, Math.floor(options.limit)));
+    if (options.offset !== undefined) params.push(Math.max(0, Math.floor(options.offset)));
+    return params;
   }
 
   integrityCheck(): IntegrityReport {

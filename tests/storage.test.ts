@@ -30,6 +30,42 @@ describe('DatabaseStore', () => {
     await fixture.cleanup();
   });
 
+  it('filters and pages audit events and jobs in SQL', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(`${fixture.path}/taga.db`);
+    const audit = new SqliteAuditLog(database);
+    const event = (memoryId: string, eventType: string, occurredAt: string) => ({
+      eventType,
+      actor: 'agent' as const,
+      subjectType: 'memory',
+      subjectId: memoryId,
+      occurredAt,
+      reason: 'test',
+      payload: {},
+    });
+    await audit.append(event('mem-a', 'memory.created', '2026-12-01T00:00:00.000Z'));
+    await audit.append(event('mem-a', 'memory.recalled', '2026-12-02T00:00:00.000Z'));
+    await audit.append(event('mem-b', 'memory.created', '2026-12-03T00:00:00.000Z'));
+
+    expect(database.countAuditEvents()).toBe(3);
+    expect(database.countAuditEvents({ subjectId: 'mem-a' })).toBe(2);
+    expect(database.countAuditEvents({ eventType: 'memory.created' })).toBe(2);
+    expect(database.countAuditEvents({ since: '2026-12-02T00:00:00.000Z' })).toBe(2);
+    const page = database.listAuditEvents({ subjectId: 'mem-a', order: 'desc', limit: 1 });
+    expect(page).toHaveLength(1);
+    expect(page[0]?.eventType).toBe('memory.recalled');
+
+    database.enqueueJob({ id: 'job-a', kind: 'demo', payload: '{}' });
+    database.enqueueJob({ id: 'job-b', kind: 'demo', payload: '{}' });
+    database.enqueueJob({ id: 'job-c', kind: 'other', payload: '{}' });
+    expect(database.countJobs({ kind: 'demo' })).toBe(2);
+    expect(database.listJobs({ kind: 'demo', order: 'newest', limit: 1 })).toHaveLength(1);
+    expect(database.jobStatusCounts()).toMatchObject({ queued: 3 });
+    expect(database.countMemories()).toBe(0);
+    database.close();
+    await fixture.cleanup();
+  });
+
   it('adopts a stored project when the remote form changes and returns the stable id', async () => {
     const fixture = await createTemporaryDirectory();
     const database = new DatabaseStore(`${fixture.path}/taga.db`);

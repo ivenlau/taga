@@ -159,7 +159,7 @@ export function filterRow(group, value, on) {
 
 /* ---------- S3 记忆详情 ---------- */
 export async function renderDetail(id) {
-  const data = await api('/api/memories/' + encodeURIComponent(id));
+  const data = await api('/api/memories/' + encodeURIComponent(id) + '?include=audit,related,dedup');
   const m = data.memory;
   const body = data.body ?? '';
   const canPromote = m.status === 'draft' || m.status === 'candidate';

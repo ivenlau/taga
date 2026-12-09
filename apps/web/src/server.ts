@@ -150,32 +150,40 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
   const routes: Route[] = [
     { method: 'GET', segments: ['api', 'themes'], handler: () => ({ themes: THEMES, default: DEFAULT_THEME_ID }) },
     { method: 'GET', segments: ['api', 'overview'], handler: () => overview() },
+    { method: 'GET', segments: ['api', 'overview', 'backlog'], handler: (ctx) => overviewBacklog(ctx) },
     { method: 'GET', segments: ['api', 'memories'], handler: (ctx) => listMemories(ctx) },
     { method: 'POST', segments: ['api', 'memories'], handler: (ctx) => createMemory(ctx) },
     { method: 'GET', segments: ['api', 'memories', ':id'], handler: (ctx) => getMemory(ctx) },
     { method: 'PUT', segments: ['api', 'memories', ':id'], handler: (ctx) => editMemory(ctx) },
     { method: 'POST', segments: ['api', 'memories', ':id', 'transition'], handler: (ctx) => transitionMemory(ctx) },
     { method: 'POST', segments: ['api', 'memories', ':id', 'feedback'], handler: (ctx) => feedbackMemory(ctx) },
+    { method: 'GET', segments: ['api', 'memories', ':id', 'related'], handler: (ctx) => memoryRelated(ctx) },
+    { method: 'GET', segments: ['api', 'memories', ':id', 'audit'], handler: (ctx) => memoryAudit(ctx) },
+    { method: 'GET', segments: ['api', 'memories', ':id', 'dedup'], handler: (ctx) => memoryDedup(ctx) },
     { method: 'GET', segments: ['api', 'search'], handler: (ctx) => search(ctx) },
     { method: 'POST', segments: ['api', 'context', 'preview'], handler: (ctx) => contextPreview(ctx) },
     { method: 'POST', segments: ['api', 'context', 'inject'], handler: (ctx) => contextInject(ctx) },
     { method: 'POST', segments: ['api', 'knowledge', 'ingest'], handler: (ctx) => knowledgeIngest(ctx) },
     { method: 'GET', segments: ['api', 'sessions'], handler: () => sessions() },
+    { method: 'GET', segments: ['api', 'sessions', 'observations'], handler: (ctx) => sessionObservations(ctx) },
+    { method: 'GET', segments: ['api', 'sessions', 'cursors'], handler: () => sessionCursors() },
     { method: 'GET', segments: ['api', 'packs'], handler: () => packs() },
     { method: 'POST', segments: ['api', 'packs'], handler: (ctx) => createPack(ctx) },
     { method: 'POST', segments: ['api', 'packs', ':id', 'toggle'], handler: (ctx) => togglePack(ctx) },
     { method: 'POST', segments: ['api', 'packs', ':id', 'remove'], handler: (ctx) => removePack(ctx) },
     { method: 'GET', segments: ['api', 'audit'], handler: (ctx) => auditLog(ctx) },
     { method: 'GET', segments: ['api', 'garden'], handler: (ctx) => gardenList(ctx) },
+    { method: 'GET', segments: ['api', 'garden', ':id'], handler: (ctx) => gardenDetail(ctx) },
     { method: 'POST', segments: ['api', 'garden', 'scan'], handler: () => gardenScan() },
     { method: 'POST', segments: ['api', 'garden', ':id', 'review'], handler: (ctx) => gardenReview(ctx) },
     { method: 'GET', segments: ['api', 'projects'], handler: () => projects() },
     { method: 'POST', segments: ['api', 'projects', 'collect'], handler: () => collectNow() },
-    { method: 'GET', segments: ['api', 'jobs'], handler: () => jobs() },
+    { method: 'GET', segments: ['api', 'jobs'], handler: (ctx) => jobs(ctx) },
     { method: 'POST', segments: ['api', 'jobs', ':id', 'retry'], handler: (ctx) => retryJob(ctx) },
     { method: 'POST', segments: ['api', 'jobs', 'clear'], handler: (ctx) => clearJobs(ctx) },
     { method: 'POST', segments: ['api', 'jobs', 'rerun'], handler: (ctx) => rerunJobs(ctx) },
     { method: 'GET', segments: ['api', 'system'], handler: () => system() },
+    { method: 'GET', segments: ['api', 'system', 'semantic'], handler: () => systemSemantic() },
     { method: 'GET', segments: ['api', 'llm', 'usage'], handler: () => llmUsage() },
     { method: 'GET', segments: ['api', 'system', 'doctor'], handler: () => systemDoctor() },
     { method: 'POST', segments: ['api', 'system', 'daemon-restart'], handler: (ctx) => daemonRestart(ctx) },
@@ -232,27 +240,45 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     const database = openDatabase();
     try {
       const browser = new BrainBrowser(brainPath, database);
-      const summary = await browser.summary();
-      const records = await new MarkdownMemoryRepository(brainPath).records();
+      const [summary, records, audit] = await Promise.all([
+        browser.summary(),
+        new MarkdownMemoryRepository(brainPath).records(),
+        new SqliteAuditLog(database).list({ order: 'desc', limit: 10 }),
+      ]);
       const backlog = records
         .filter(({ memory }) => memory.status === 'draft' || memory.status === 'candidate')
         .map(({ memory }) => ({
           id: memory.id, title: memory.title, status: memory.status, type: memory.type, updated: memory.updated,
         }));
-      const jobs = database.listJobs();
-      const jobCounts = { queued: 0, running: 0, failed: 0, dead: 0, done: 0 } as Record<string, number>;
-      for (const job of jobs) jobCounts[job.status] = (jobCounts[job.status] ?? 0) + 1;
-      const indexed = database.listMemoryIndex().length;
-      const audit = await new SqliteAuditLog(database).list();
-      const recent = audit.slice(-10).reverse().map(compactAudit);
+      const jobCounts = database.jobStatusCounts();
+      const indexed = database.countMemories();
+      const auditTotal = await new SqliteAuditLog(database).count();
       return {
         summary,
         reviewBacklog: backlog.slice(0, 10),
         reviewBacklogCount: backlog.length,
-        jobs: { ...jobCounts, total: jobs.length },
+        jobs: { queued: 0, running: 0, failed: 0, dead: 0, done: 0, ...jobCounts, total: database.countJobs() },
         index: { memories: records.length, indexed, drift: records.length !== indexed },
-        audit: { total: audit.length, recent },
+        audit: { total: auditTotal, recent: audit.map(compactAudit) },
       };
+    } finally {
+      database.close();
+    }
+  }
+
+  /** Review queue panel: draft + candidate memories, newest first, bounded page. */
+  async function overviewBacklog(ctx: RouteContext): Promise<unknown> {
+    const database = openDatabase();
+    try {
+      const query = ctx.url.searchParams;
+      const offset = Math.max(0, Number(query.get('offset') ?? '0') || 0);
+      const limit = Math.min(50, Math.max(1, Number(query.get('limit') ?? '10') || 10));
+      const records = await new MarkdownMemoryRepository(brainPath).records();
+      const backlog = records
+        .filter(({ memory }) => memory.status === 'draft' || memory.status === 'candidate')
+        .map(({ memory }) => ({ id: memory.id, title: memory.title, status: memory.status, type: memory.type, updated: memory.updated }))
+        .sort((left, right) => String(right.updated ?? '').localeCompare(String(left.updated ?? '')));
+      return { items: backlog.slice(offset, offset + limit), total: backlog.length, offset, limit };
     } finally {
       database.close();
     }
@@ -344,60 +370,114 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     }
   }
 
+  function dedupOf(database: DatabaseStore, subject: { id: string; contentHash: string }): Record<string, unknown> | null {
+    const raw = database.getMetadata(`consolidation:dedup:${subject.id}:${subject.contentHash}`);
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Hybrid related-memory panel: lexical FTS merged with semantic hits (2.5s budget), capped at 6. */
+  async function relatedOf(database: DatabaseStore, id: string, title: string, summary: string): Promise<{ id: string; score: number; reason: string[]; source: string }[]> {
+    const fts = new FtsRetrievalProvider(database);
+    const byId = new Map<string, { id: string; score: number; reason: string[]; source: string }>();
+    const semantic = (async () => {
+      await runWithSemantic(database, async (retriever) => {
+        if (retriever === undefined) return;
+        try {
+          const hits = await Promise.race([
+            retriever.search({ query: `${title}\n${summary}`, limit: 8 }),
+            new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('semantic related timed out')), 2_500)),
+          ]);
+          for (const hit of hits) {
+            if (hit.memory.id === id) continue;
+            const existing = byId.get(hit.memory.id);
+            if (existing !== undefined) {
+              if (!existing.reason.includes('semantic')) existing.reason.push('semantic');
+              existing.source = 'hybrid';
+            } else {
+              byId.set(hit.memory.id, { id: hit.memory.id, score: Number(hit.score), reason: ['semantic'], source: 'semantic' });
+            }
+          }
+        } catch {
+          /* semantic unavailable or slow → lexical-only related */
+        }
+      });
+    })();
+    for (const candidate of fts.search({ query: title, limit: 6 })) {
+      if (candidate.memory.id === id) continue;
+      byId.set(candidate.memory.id, { id: candidate.memory.id, score: candidate.score, reason: [...candidate.matchReason], source: 'lexical' });
+    }
+    await semantic;
+    return [...byId.values()].slice(0, 6)
+      .map((entry) => ({ id: entry.id, score: entry.score, reason: entry.reason, source: entry.source }));
+  }
+
   async function getMemory(ctx: RouteContext): Promise<unknown> {
     const database = openDatabase();
     try {
-      const fts = new FtsRetrievalProvider(database);
-      const related = async (id: string, title: string, summary: string) => {
-        const byId = new Map<string, { id: string; score: number; reason: string[]; source: string }>();
-        const semantic = (async () => {
-          await runWithSemantic(database, async (retriever) => {
-            if (retriever === undefined) return;
-            try {
-              const hits = await Promise.race([
-                retriever.search({ query: `${title}\n${summary}`, limit: 8 }),
-                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('semantic related timed out')), 2_500)),
-              ]);
-              for (const hit of hits) {
-                if (hit.memory.id === id) continue;
-                const existing = byId.get(hit.memory.id);
-                if (existing !== undefined) {
-                  if (!existing.reason.includes('semantic')) existing.reason.push('semantic');
-                  existing.source = 'hybrid';
-                } else {
-                  byId.set(hit.memory.id, { id: hit.memory.id, score: Number(hit.score), reason: ['semantic'], source: 'semantic' });
-                }
-              }
-            } catch {
-              /* semantic unavailable or slow → lexical-only related */
-            }
-          });
-        })();
-        for (const candidate of fts.search({ query: title, limit: 6 })) {
-          if (candidate.memory.id === id) continue;
-          byId.set(candidate.memory.id, { id: candidate.memory.id, score: candidate.score, reason: [...candidate.matchReason], source: 'lexical' });
-        }
-        await semantic;
-        return [...byId.values()].slice(0, 6)
-          .map((entry) => ({ id: entry.id, score: entry.score, reason: entry.reason, source: entry.source }));
-      };
-      const dedupOf = (memory: Memory): Record<string, unknown> | null => {
-        const raw = database.getMetadata(`consolidation:dedup:${memory.id}:${memory.contentHash}`);
-        if (raw === null) return null;
-        try {
-          return JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          return null;
-        }
-      };
+      // Slim by default (memory + body + evidence): the detail page's panels fetch
+      // /related, /audit and /dedup on their own. `?include=audit,related,dedup`
+      // restores the legacy bundled shape for the old vanilla UI.
+      const include = new Set((optionalString(ctx.url.searchParams.get('include')) ?? '').split(',').filter((value) => value.length > 0));
+      const extras = async (memory: Memory): Promise<Record<string, unknown>> => ({
+        ...(include.has('audit') ? { audit: (await new SqliteAuditLog(database).list({ subjectId: memory.id })).map(compactAudit) } : {}),
+        ...(include.has('related') ? { related: await relatedOf(database, memory.id, memory.title, memory.summary) } : {}),
+        ...(include.has('dedup') ? { dedup: dedupOf(database, memory) } : {}),
+      });
       const detail = await new BrainBrowser(brainPath, database).detail(ctx.params.id!, { includeBody: true, includeEvidence: true });
-      const audit = (await new SqliteAuditLog(database).list({ subjectId: ctx.params.id! })).map(compactAudit);
-      if (detail !== null) return { ...detail, audit, related: await related(detail.memory.id, detail.memory.title, detail.memory.summary), dedup: dedupOf(detail.memory) };
+      if (detail !== null) {
+        return { memory: detail.memory, path: detail.path, body: detail.body, evidence: detail.evidence, ...(await extras(detail.memory)) };
+      }
       const repository = new MarkdownMemoryRepository(brainPath);
       const archived = await repository.get(ctx.params.id!);
       if (archived === null) throw new HttpError(404, 'NOT_FOUND', `unknown memory: ${ctx.params.id}`);
       const body = (await repository.records()).find((record) => record.memory.id === ctx.params.id)?.body ?? archived.summary;
-      return { memory: archived, body, audit, related: await related(archived.id, archived.title, archived.summary), dedup: dedupOf(archived) };
+      return { memory: archived, body, ...(await extras(archived)) };
+    } finally {
+      database.close();
+    }
+  }
+
+  async function memoryRelated(ctx: RouteContext): Promise<unknown> {
+    const database = openDatabase();
+    try {
+      const entry = database.getMemoryIndex(ctx.params.id!);
+      if (entry !== null) return { items: await relatedOf(database, entry.id, entry.title, entry.summary) };
+      const archived = await new MarkdownMemoryRepository(brainPath).get(ctx.params.id!);
+      if (archived === null) throw new HttpError(404, 'NOT_FOUND', `unknown memory: ${ctx.params.id}`);
+      return { items: await relatedOf(database, archived.id, archived.title, archived.summary) };
+    } finally {
+      database.close();
+    }
+  }
+
+  async function memoryAudit(ctx: RouteContext): Promise<unknown> {
+    const database = openDatabase();
+    try {
+      const query = ctx.url.searchParams;
+      const offset = Math.max(0, Number(query.get('offset') ?? '0') || 0);
+      const limit = Math.min(500, Math.max(1, Number(query.get('limit') ?? '30') || 30));
+      const audit = new SqliteAuditLog(database);
+      const items = (await audit.list({ subjectId: ctx.params.id!, order: 'desc', limit, offset })).map(compactAudit);
+      const total = await audit.count({ subjectId: ctx.params.id! });
+      return { items, total, offset, limit };
+    } finally {
+      database.close();
+    }
+  }
+
+  async function memoryDedup(ctx: RouteContext): Promise<unknown> {
+    const database = openDatabase();
+    try {
+      const entry = database.getMemoryIndex(ctx.params.id!);
+      if (entry !== null) return { dedup: dedupOf(database, entry) };
+      const archived = await new MarkdownMemoryRepository(brainPath).get(ctx.params.id!);
+      if (archived === null) throw new HttpError(404, 'NOT_FOUND', `unknown memory: ${ctx.params.id}`);
+      return { dedup: dedupOf(database, archived) };
     } finally {
       database.close();
     }
@@ -577,26 +657,38 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const result = mode === 'off'
         ? await new FtsRetrievalProvider(database).searchHybrid(input, undefined)
         : await runWithSemantic(database, (retriever) => new FtsRetrievalProvider(database).searchHybrid(input, retriever));
+      const mapItem = (item: (typeof result.items)[number]): Record<string, unknown> => ({
+        id: item.memory.id,
+        status: item.memory.status,
+        type: item.memory.type,
+        title: item.memory.title,
+        summary: item.memory.summary,
+        excerpt: item.memory.body.slice(0, 160),
+        score: item.score,
+        relevance: item.relevance,
+        ...(item.lexicalScore === undefined ? {} : { lexicalScore: item.lexicalScore }),
+        ...(item.semanticScore === undefined ? {} : { semanticScore: item.semanticScore }),
+        matchReason: item.matchReason,
+        source: item.source,
+      });
+      // explain=true answers "what did draft/candidate exclusion hide?" in the same round-trip.
+      let excluded: { items: Record<string, unknown>[]; total: number } | undefined;
+      if (query.get('explain') === 'true' && input.includeDraft !== true) {
+        const withDraft = mode === 'off'
+          ? await new FtsRetrievalProvider(database).searchHybrid({ ...input, includeDraft: true }, undefined)
+          : await runWithSemantic(database, (retriever) => new FtsRetrievalProvider(database).searchHybrid({ ...input, includeDraft: true }, retriever));
+        const shown = new Set(result.items.map((item) => item.memory.id));
+        const items = withDraft.items.filter((item) => !shown.has(item.memory.id)).map(mapItem);
+        excluded = { items, total: items.length };
+      }
       return {
         query: q,
         scope: scope === undefined ? 'all' : scope.kind === 'global' ? 'global' : `project:${scope.id}`,
         semanticMode: mode,
         semanticAvailable: result.semanticAvailable,
         degraded: result.degraded,
-        items: result.items.map((item) => ({
-          id: item.memory.id,
-          status: item.memory.status,
-          type: item.memory.type,
-          title: item.memory.title,
-          summary: item.memory.summary,
-          excerpt: item.memory.body.slice(0, 160),
-          score: item.score,
-          relevance: item.relevance,
-          ...(item.lexicalScore === undefined ? {} : { lexicalScore: item.lexicalScore }),
-          ...(item.semanticScore === undefined ? {} : { semanticScore: item.semanticScore }),
-          matchReason: item.matchReason,
-          source: item.source,
-        })),
+        items: result.items.map(mapItem),
+        ...(excluded === undefined ? {} : { excluded }),
         note: mode !== 'off' && !result.semanticAvailable
           ? '语义检索不可用（daemon 未运行 / 索引缺失），已降级纯 FTS5'
           : query.get('includeDraft') === 'true'
@@ -750,6 +842,28 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const observations = service.timeline({ limit: 50 });
       const sessionIds = [...new Set(observations.map((observation) => observation.sessionId))];
       return { observations, sessionIds, cursors: database.listMetadata('cursor:') };
+    } finally {
+      database.close();
+    }
+  }
+
+  function sessionObservations(ctx: RouteContext): unknown {
+    const database = openDatabase();
+    try {
+      const query = ctx.url.searchParams;
+      const offset = Math.max(0, Number(query.get('offset') ?? '0') || 0);
+      const limit = Math.min(200, Math.max(1, Number(query.get('limit') ?? '20') || 20));
+      const all = new SessionContextService(brainPath, database, now).timeline({ limit: 1_000_000 });
+      return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
+    } finally {
+      database.close();
+    }
+  }
+
+  function sessionCursors(): unknown {
+    const database = openDatabase();
+    try {
+      return { items: database.listMetadata('cursor:') };
     } finally {
       database.close();
     }
@@ -1183,8 +1297,12 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const all = database.listCandidates();
       const counts: Record<string, number> = { pending: 0, accepted: 0, rejected: 0 };
       for (const item of all) counts[item.decision] = (counts[item.decision] ?? 0) + 1;
-      const items = (decision === undefined ? all : all.filter((item) => item.decision === decision)).slice().reverse();
-      return { items, counts, total: all.length };
+      const matching = (decision === undefined ? all : all.filter((item) => item.decision === decision)).slice().reverse();
+      const offset = Math.max(0, Number(ctx.url.searchParams.get('offset') ?? '0') || 0);
+      const limitValue = optionalString(ctx.url.searchParams.get('limit'));
+      const limit = limitValue === undefined ? undefined : Math.min(200, Math.max(1, Number(limitValue) || 1));
+      const items = limit === undefined ? matching : matching.slice(offset, offset + limit);
+      return { items, counts, total: all.length, ...(limit === undefined ? {} : { filteredTotal: matching.length, offset, limit }) };
     } finally {
       database.close();
     }
@@ -1325,77 +1443,97 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const since = optionalString(query.get('since'));
       const offset = Math.max(0, Number(query.get('offset') ?? '0') || 0);
       const limit = Math.min(500, Math.max(1, Number(query.get('limit') ?? '30') || 30));
-      let records = (await new SqliteAuditLog(database).list()).map(compactAudit).reverse();
-      if (actor !== undefined) records = records.filter((record) => record.actor === actor);
-      if (eventType !== undefined) records = records.filter((record) => record.eventType.includes(eventType));
-      if (subject !== undefined) records = records.filter((record) => record.subjectId === subject);
-      if (since !== undefined) records = records.filter((record) => record.occurredAt >= since);
-      return { items: records.slice(offset, offset + limit), total: records.length, offset, limit };
+      const audit = new SqliteAuditLog(database);
+      const filter = {
+        ...(actor === undefined ? {} : { actor }),
+        ...(eventType === undefined ? {} : { eventType }),
+        ...(subject === undefined ? {} : { subjectId: subject }),
+        ...(since === undefined ? {} : { since }),
+        order: 'desc' as const,
+      };
+      const items = (await audit.list({ ...filter, limit, offset })).map(compactAudit);
+      const total = await audit.count(filter);
+      return { items, total, offset, limit };
+    } finally {
+      database.close();
+    }
+  }
+
+  /** Builds garden proposal items; `brief` drops the A/B memory panels and verdict metadata for list views. */
+  async function buildGardenItems(options: { status?: string | undefined; id?: string | undefined; brief?: boolean | undefined } = {}): Promise<{ items: unknown[]; missing: boolean }> {
+    const database = openDatabase();
+    try {
+      const { GardenService } = await import('../../../packages/garden/src/index.js');
+      const service = new GardenService(database, { clock: now });
+      const status = options.status === 'pending' || options.status === 'accepted' || options.status === 'rejected' || options.status === 'ignored'
+        ? options.status
+        : undefined;
+      const proposals = (status === undefined ? service.list() : service.list(status))
+        .filter((proposal) => options.id === undefined || proposal.id === options.id);
+      const records = await new MarkdownMemoryRepository(brainPath).records();
+      const byId = new Map(records.map((record) => [record.memory.id, record]));
+      const items = proposals.map((proposal) => ({
+        ...proposal,
+        ...(options.brief === true ? {} : {
+          memories: proposal.affectedIds.map((id) => {
+            const record = byId.get(id);
+            if (record === undefined) return { id, missing: true };
+            return {
+              id,
+              role: record.memory.status === 'draft' || record.memory.status === 'candidate' ? 'candidate' : 'primary',
+              title: record.memory.title,
+              summary: record.memory.summary,
+              excerpt: record.body.slice(0, 600),
+              status: record.memory.status,
+              type: record.memory.type,
+              updated: record.memory.updated,
+              usefulCount: record.memory.usefulCount,
+              notUsefulCount: record.memory.notUsefulCount,
+              contentHash: record.memory.contentHash,
+            };
+          }),
+          llm: (() => {
+            for (const id of proposal.affectedIds) {
+              const record = byId.get(id);
+              if (record === undefined) continue;
+              const raw = database.getMetadata(`consolidation:dedup:${id}:${record.memory.contentHash}`);
+              if (raw === null) continue;
+              try {
+                const parsed = JSON.parse(raw) as Record<string, unknown>;
+                if (parsed.verdict !== undefined) return parsed;
+              } catch {
+                continue;
+              }
+            }
+            return null;
+          })(),
+          adjudication: (() => {
+            const raw = database.getMetadata(`garden-adjudication:${proposal.id}`);
+            if (raw === null) return null;
+            try {
+              return JSON.parse(raw) as Record<string, unknown>;
+            } catch {
+              return null;
+            }
+          })(),
+        }),
+      }));
+      return { items, missing: options.id !== undefined && items.length === 0 };
     } finally {
       database.close();
     }
   }
 
   async function gardenList(ctx: RouteContext): Promise<unknown> {
-    const database = openDatabase();
-    try {
-      const { GardenService } = await import('../../../packages/garden/src/index.js');
-      const service = new GardenService(database, { clock: now });
-      const statusValue = optionalString(ctx.url.searchParams.get('status'));
-      const status = statusValue === 'pending' || statusValue === 'accepted' || statusValue === 'rejected' || statusValue === 'ignored'
-        ? statusValue
-        : undefined;
-      const proposals = status === undefined ? service.list() : service.list(status);
-      const records = await new MarkdownMemoryRepository(brainPath).records();
-      const byId = new Map(records.map((record) => [record.memory.id, record]));
-      const items = proposals.map((proposal) => ({
-        ...proposal,
-        memories: proposal.affectedIds.map((id) => {
-          const record = byId.get(id);
-          if (record === undefined) return { id, missing: true };
-          return {
-            id,
-            role: record.memory.status === 'draft' || record.memory.status === 'candidate' ? 'candidate' : 'primary',
-            title: record.memory.title,
-            summary: record.memory.summary,
-            excerpt: record.body.slice(0, 600),
-            status: record.memory.status,
-            type: record.memory.type,
-            updated: record.memory.updated,
-            usefulCount: record.memory.usefulCount,
-            notUsefulCount: record.memory.notUsefulCount,
-            contentHash: record.memory.contentHash,
-          };
-        }),
-        llm: (() => {
-          for (const id of proposal.affectedIds) {
-            const record = byId.get(id);
-            if (record === undefined) continue;
-            const raw = database.getMetadata(`consolidation:dedup:${id}:${record.memory.contentHash}`);
-            if (raw === null) continue;
-            try {
-              const parsed = JSON.parse(raw) as Record<string, unknown>;
-              if (parsed.verdict !== undefined) return parsed;
-            } catch {
-              continue;
-            }
-          }
-          return null;
-        })(),
-        adjudication: (() => {
-          const raw = database.getMetadata(`garden-adjudication:${proposal.id}`);
-          if (raw === null) return null;
-          try {
-            return JSON.parse(raw) as Record<string, unknown>;
-          } catch {
-            return null;
-          }
-        })(),
-      }));
-      return { proposals: items };
-    } finally {
-      database.close();
-    }
+    const brief = ctx.url.searchParams.get('brief') === 'true';
+    const { items } = await buildGardenItems({ status: optionalString(ctx.url.searchParams.get('status')), brief });
+    return { proposals: items };
+  }
+
+  async function gardenDetail(ctx: RouteContext): Promise<unknown> {
+    const { items, missing } = await buildGardenItems({ id: ctx.params.id! });
+    if (missing) throw new HttpError(404, 'NOT_FOUND', `unknown garden proposal: ${ctx.params.id}`);
+    return { proposal: items[0] };
   }
 
   async function gardenScan(): Promise<unknown> {
@@ -1471,10 +1609,24 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     }
   }
 
-  function jobs(): unknown {
+  function jobs(ctx: RouteContext): unknown {
     const database = openDatabase();
     try {
-      return { items: database.listJobs() };
+      const query = ctx.url.searchParams;
+      const status = optionalString(query.get('status'));
+      const kind = optionalString(query.get('kind'));
+      const offset = Math.max(0, Number(query.get('offset') ?? '0') || 0);
+      const limitValue = optionalString(query.get('limit'));
+      const limit = limitValue === undefined ? undefined : Math.min(500, Math.max(1, Number(limitValue) || 1));
+      const filter = {
+        ...(status === undefined ? {} : { status }),
+        ...(kind === undefined ? {} : { kind }),
+      };
+      // No limit → legacy full list in id order; bounded pages serve the newest jobs first.
+      const items = limit === undefined
+        ? database.listJobs(filter)
+        : database.listJobs({ ...filter, order: 'newest', limit, offset });
+      return { items, total: database.countJobs(filter), offset, limit: limit ?? items.length };
     } finally {
       database.close();
     }
@@ -1525,36 +1677,50 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     }
   }
 
+  /** Semantic block: the one part of system status that opens the vector index. */
+  async function semanticStatus(): Promise<Record<string, unknown>> {
+    let indexStatus = 'unavailable';
+    try {
+      const index = new ZvecMemoryIndex(join(brainPath, '.taga', 'semantic'));
+      const integrity = await index.integrity();
+      indexStatus = integrity.activeGeneration === null ? 'not-built' : integrity.ok ? 'ready' : 'degraded';
+      index.close();
+    } catch {
+      indexStatus = 'unavailable';
+    }
+    return {
+      mode: options.semanticMode ?? 'off',
+      modelPath: options.modelPath ?? null,
+      modelAvailable: options.modelPath !== undefined && existsSync(options.modelPath),
+      indexStatus,
+    };
+  }
+
+  async function systemSemantic(): Promise<unknown> {
+    return { semantic: await semanticStatus() };
+  }
+
   async function system(): Promise<unknown> {
     const database = openDatabase();
     try {
-      const records = await new MarkdownMemoryRepository(brainPath).records();
-      let semanticIndexStatus = 'unavailable';
-      try {
-        const index = new ZvecMemoryIndex(join(brainPath, '.taga', 'semantic'));
-        const integrity = await index.integrity();
-        semanticIndexStatus = integrity.activeGeneration === null ? 'not-built' : integrity.ok ? 'ready' : 'degraded';
-        index.close();
-      } catch {
-        semanticIndexStatus = 'unavailable';
-      }
+      const [records, daemon, runtime, semantic] = await Promise.all([
+        new MarkdownMemoryRepository(brainPath).records(),
+        daemonStatus(brainPath),
+        webRuntimeInfo(),
+        semanticStatus(),
+      ]);
       return {
         brainPath,
         databasePath,
         integrity: database.integrityCheck(),
         memories: records.length,
-        indexed: database.listMemoryIndex().length,
-        jobs: database.listJobs().length,
+        indexed: database.countMemories(),
+        jobs: database.countJobs(),
         cursors: database.listMetadata('cursor:').length,
-        daemon: await daemonStatus(brainPath),
-        runtime: await webRuntimeInfo(),
+        daemon,
+        runtime,
         defaultTheme: DEFAULT_THEME_ID,
-        semantic: {
-          mode: options.semanticMode ?? 'off',
-          modelPath: options.modelPath ?? null,
-          modelAvailable: options.modelPath !== undefined && existsSync(options.modelPath),
-          indexStatus: semanticIndexStatus,
-        },
+        semantic,
         llm: {
           mode: options.llm?.mode ?? 'off',
           provider: options.llm?.provider ?? 'openai-compatible',
