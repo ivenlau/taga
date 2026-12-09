@@ -266,6 +266,21 @@ describe('web workbench API', () => {
     expect((audit.data as { items: unknown[] }).items.length).toBeGreaterThan(0);
   });
 
+  it('persists scope and project changes when editing a memory', async () => {
+    const draft = await createDraft();
+    const id = draft.id as string;
+    const updated = await call(`/api/memories/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ scope: { kind: 'project', id: 'proj-edit-1' }, title: 'Scoped title', body: 'body stays' }),
+    });
+    expect(updated.status).toBe(200);
+    const memory = (updated.data as { memory: { scope: { kind: string; id?: string }; projectId: string | null } }).memory;
+    expect(memory.scope).toEqual({ kind: 'project', id: 'proj-edit-1' });
+    expect(memory.projectId).toBe('proj-edit-1');
+    const detail = await call(`/api/memories/${id}`);
+    expect((detail.data as { memory: { projectId: string | null } }).memory.projectId).toBe('proj-edit-1');
+  });
+
   it('creates and removes custom domain packs with audit records', async () => {
     const created = await call('/api/packs', {
       method: 'POST',

@@ -16,8 +16,15 @@ export function semanticJobHandlers(brainPath: string, database: DatabaseStore, 
     sharedIndex ??= new ZvecMemoryIndex(semanticRoot);
     return sharedIndex;
   };
+  /** True while any semantic.rebuild job is mid-flight (possibly in another daemon process). */
+  const rebuildRunning = (): boolean => database
+    .listJobs()
+    .some((job) => job.kind === 'semantic.rebuild' && job.status === 'running');
   const handlers = new Map([
     ['semantic.upsert', async (job: JobRecord) => {
+      // The ZVec collection is single-writer: a rebuild holds it for minutes, so defer
+      // upserts until the rebuild finishes (the rebuild re-indexes everything at the end anyway).
+      if (rebuildRunning()) throw new Error('semantic rebuild in progress; deferred');
       const payload = JSON.parse(job.payload) as { memoryId?: unknown; contentHash?: unknown };
       if (typeof payload.memoryId !== 'string') throw new Error('semantic.upsert payload memoryId is invalid');
       const record = (await new MarkdownMemoryRepository(brainPath).records()).find(({ memory }) => memory.id === payload.memoryId);
@@ -56,6 +63,7 @@ export function semanticJobHandlers(brainPath: string, database: DatabaseStore, 
       await index.upsert(records);
     }],
     ['semantic.remove', async (job: JobRecord) => {
+      if (rebuildRunning()) throw new Error('semantic rebuild in progress; deferred');
       const payload = JSON.parse(job.payload) as { memoryId?: unknown };
       if (typeof payload.memoryId !== 'string') throw new Error('semantic.remove payload memoryId is invalid');
       const index = getIndex();
@@ -86,6 +94,7 @@ export function semanticJobHandlers(brainPath: string, database: DatabaseStore, 
       throw new Error('Markdown changed continuously during semantic rebuild');
     }],
     ['semantic.optimize', async () => {
+      if (rebuildRunning()) throw new Error('semantic rebuild in progress; deferred');
       const index = getIndex();
       const integrity = await index.integrity();
       if (integrity.activeGeneration !== null) await index.optimize();
@@ -96,6 +105,7 @@ export function semanticJobHandlers(brainPath: string, database: DatabaseStore, 
       await handler(job);
     } finally {
       sharedIndex?.close();
+      sharedIndex = undefined;
     }
   }]));
 }

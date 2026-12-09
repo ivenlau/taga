@@ -37,8 +37,8 @@ export class SqliteAuditLog implements AuditLog {
     return Promise.resolve(hashedRecord);
   }
 
-  list(): Promise<AuditRecord[]> {
-    const records = this.database.listAuditEvents().map((event) => {
+  list(filter?: { readonly subjectId?: string }): Promise<AuditRecord[]> {
+    const records = this.database.listAuditEvents(filter?.subjectId).map((event) => {
       const parsed: unknown = JSON.parse(event.payload);
       const payload = isRecord(parsed) ? { ...parsed } : {};
       const reasonValue = payload.reason;

@@ -452,10 +452,13 @@ export class LiteMcpServer {
       // a tool call wait out contention instead of failing the agent's request.
       return new DatabaseStore(join(this.brainPath, 'taga.db'), { busyTimeoutMs: 15_000 });
     } catch (error) {
+      const message = safeErrorMessage(error);
       throw new ToolError(
         'BRAIN_UNAVAILABLE',
-        `cannot open the Brain database under ${this.brainPath}: ${safeErrorMessage(error)}`,
-        'Initialize the Brain first with `taga init --brain=<path>` (check with `taga doctor`), then retry.',
+        `cannot open the Brain database under ${this.brainPath}: ${message}`,
+        /NODE_MODULE_VERSION/i.test(message)
+          ? 'Native module ABI mismatch: better_sqlite3 was built for a different Node.js than the one running taga-mcp. Rebuild it under this Node (npm rebuild better-sqlite3 in the taga install) or reinstall taga with this Node.'
+          : 'Initialize the Brain first with `taga init --brain=<path>` (check with `taga doctor`), then retry.',
       );
     }
   }

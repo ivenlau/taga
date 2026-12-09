@@ -350,28 +350,34 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const fts = new FtsRetrievalProvider(database);
       const related = async (id: string, title: string, summary: string) => {
         const byId = new Map<string, { id: string; score: number; reason: string[]; source: string }>();
+        const semantic = (async () => {
+          await runWithSemantic(database, async (retriever) => {
+            if (retriever === undefined) return;
+            try {
+              const hits = await Promise.race([
+                retriever.search({ query: `${title}\n${summary}`, limit: 8 }),
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('semantic related timed out')), 2_500)),
+              ]);
+              for (const hit of hits) {
+                if (hit.memory.id === id) continue;
+                const existing = byId.get(hit.memory.id);
+                if (existing !== undefined) {
+                  if (!existing.reason.includes('semantic')) existing.reason.push('semantic');
+                  existing.source = 'hybrid';
+                } else {
+                  byId.set(hit.memory.id, { id: hit.memory.id, score: Number(hit.score), reason: ['semantic'], source: 'semantic' });
+                }
+              }
+            } catch {
+              /* semantic unavailable or slow → lexical-only related */
+            }
+          });
+        })();
         for (const candidate of fts.search({ query: title, limit: 6 })) {
           if (candidate.memory.id === id) continue;
           byId.set(candidate.memory.id, { id: candidate.memory.id, score: candidate.score, reason: [...candidate.matchReason], source: 'lexical' });
         }
-        await runWithSemantic(database, async (retriever) => {
-          if (retriever === undefined) return;
-          try {
-            const hits = await retriever.search({ query: `${title}\n${summary}`, limit: 8 });
-            for (const hit of hits) {
-              if (hit.memory.id === id) continue;
-              const existing = byId.get(hit.memory.id);
-              if (existing !== undefined) {
-                if (!existing.reason.includes('semantic')) existing.reason.push('semantic');
-                existing.source = 'hybrid';
-              } else {
-                byId.set(hit.memory.id, { id: hit.memory.id, score: Number(hit.score), reason: ['semantic'], source: 'semantic' });
-              }
-            }
-          } catch {
-            /* semantic unavailable → lexical-only related */
-          }
-        });
+        await semantic;
         return [...byId.values()].slice(0, 6)
           .map((entry) => ({ id: entry.id, score: entry.score, reason: entry.reason, source: entry.source }));
       };
@@ -385,9 +391,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
         }
       };
       const detail = await new BrainBrowser(brainPath, database).detail(ctx.params.id!, { includeBody: true, includeEvidence: true });
-      const audit = (await new SqliteAuditLog(database).list())
-        .filter((record) => record.subjectId === ctx.params.id)
-        .map(compactAudit);
+      const audit = (await new SqliteAuditLog(database).list({ subjectId: ctx.params.id! })).map(compactAudit);
       if (detail !== null) return { ...detail, audit, related: await related(detail.memory.id, detail.memory.title, detail.memory.summary), dedup: dedupOf(detail.memory) };
       const repository = new MarkdownMemoryRepository(brainPath);
       const archived = await repository.get(ctx.params.id!);
@@ -411,8 +415,19 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const currentBody = records.find((record) => record.memory.id === id)?.body ?? current.summary;
       const markdown = optionalString(body.body) ?? currentBody;
       const timestamp = now().toISOString();
+      const scopeValue = isRecord(body.scope) ? body.scope : undefined;
+      const scopeKind = optionalString(scopeValue?.kind);
+      let scope: Scope | undefined;
+      if (scopeKind === 'global') scope = { kind: 'global' };
+      else if (scopeKind === 'domain' || scopeKind === 'project') scope = { kind: scopeKind, id: optionalString(scopeValue?.id) ?? 'default' };
+      else if (scopeKind !== undefined) throw new HttpError(400, 'INVALID_INPUT', 'scope.kind must be global, domain, or project');
       const changes = {
         ...(memoryType(body.type) === undefined ? {} : { type: memoryType(body.type)! }),
+        ...(scope === undefined ? {} : {
+          scope,
+          // project scope must carry a matching projectId; leaving it clears the project link
+          ...(scope.kind === 'project' ? { projectId: scope.id } : { projectId: null }),
+        }),
         ...(optionalString(body.title) === undefined ? {} : { title: body.title as string }),
         ...(optionalString(body.summary) === undefined ? {} : { summary: body.summary as string }),
         contentHash: contentHash(markdown),

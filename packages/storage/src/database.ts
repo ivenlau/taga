@@ -379,11 +379,12 @@ export class DatabaseStore {
     return row === undefined ? null : parseEvidenceEvent(JSON.parse(row.payload) as unknown);
   }
 
-  listEvidence(): readonly EvidenceEvent[] {
-    return this.database
-      .prepare('SELECT payload FROM evidence_events ORDER BY rowid')
-      .all()
-      .map((row) => parseEvidenceEvent(JSON.parse((row as { payload: string }).payload) as unknown));
+  listEvidence(options: { readonly limit?: number } = {}): readonly EvidenceEvent[] {
+    // Payload blobs dominate I/O; a limit reads only the most recent rows for display paths.
+    const rows = options.limit === undefined
+      ? this.database.prepare('SELECT payload FROM evidence_events ORDER BY rowid').all()
+      : this.database.prepare('SELECT payload FROM evidence_events ORDER BY rowid DESC LIMIT ?').all(options.limit);
+    return rows.map((row) => parseEvidenceEvent(JSON.parse((row as { payload: string }).payload) as unknown));
   }
 
   saveObservation(observation: Observation): boolean {
@@ -599,10 +600,10 @@ export class DatabaseStore {
     return new Map(rows.map((row) => [row.id, row.n]));
   }
 
-  listAuditEvents(): readonly StoredAuditEvent[] {
+  listAuditEvents(subjectId?: string): readonly StoredAuditEvent[] {
     return this.database
-      .prepare('SELECT id, event_type, actor, actor_id, subject_type, subject_id, event_hash, prev_hash, payload, occurred_at FROM audit_events ORDER BY rowid')
-      .all()
+      .prepare(`SELECT id, event_type, actor, actor_id, subject_type, subject_id, event_hash, prev_hash, payload, occurred_at FROM audit_events${subjectId === undefined ? '' : ' WHERE subject_id = ?'} ORDER BY rowid`)
+      .all(...(subjectId === undefined ? [] : [subjectId]))
       .map((row) => {
         const value = row as {
           id: string;

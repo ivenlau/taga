@@ -113,17 +113,26 @@ export class DaemonLease {
 }
 
 export async function daemonStatus(brainPath: string, processController: ProcessController = defaultProcessController): Promise<DaemonStatus> {
-  return serviceStatus<DaemonHealth>(new DaemonPaths(brainPath), processController);
+  // The daemon writes its heartbeat every loop tick; a minute of silence means it is wedged.
+  return serviceStatus<DaemonHealth>(new DaemonPaths(brainPath), processController, 60_000);
 }
 
 export async function webStatus(brainPath: string, processController: ProcessController = defaultProcessController): Promise<WebStatus> {
   return serviceStatus<WebHealth>(new DaemonPaths(brainPath, 'web'), processController);
 }
 
-async function serviceStatus<H extends ManagedHealth>(paths: DaemonPaths, processController: ProcessController): Promise<ManagedStatus & { readonly health?: H }> {
+async function serviceStatus<H extends ManagedHealth>(paths: DaemonPaths, processController: ProcessController, staleAfterMs?: number): Promise<ManagedStatus & { readonly health?: H }> {
   const lock = await readJson<DaemonLock>(paths.lockPath);
   const health = await readJson<H>(paths.healthPath);
-  const running = lock !== null && processController.exists(lock.pid);
+  const alive = lock !== null && processController.exists(lock.pid);
+  // A live pid can still be wedged (stuck in a native call with the job loop frozen).
+  // Services that write periodic health are considered wedged when the heartbeat goes stale.
+  const wedged = alive
+    && staleAfterMs !== undefined
+    && health !== null
+    && health.pid === lock?.pid
+    && Date.parse(health.updatedAt) < Date.now() - staleAfterMs;
+  const running = alive && !wedged;
   return {
     running,
     stale: lock !== null && !running,
@@ -132,6 +141,23 @@ async function serviceStatus<H extends ManagedHealth>(paths: DaemonPaths, proces
     healthPath: paths.healthPath,
     ...(health === null ? {} : { health }),
   };
+}
+
+/** Force-terminate and clean the lock of a wedged/stale instance so a fresh one can start. */
+async function clearStaleInstance<H extends ManagedHealth>(current: ManagedStatus & { readonly health?: H }, paths: DaemonPaths, processController: ProcessController): Promise<void> {
+  if (!current.stale) return;
+  if (current.pid !== undefined) {
+    try {
+      processController.terminate(current.pid);
+    } catch {
+      // already gone
+    }
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && processController.exists(current.pid)) {
+      await delay(50);
+    }
+  }
+  await rm(paths.lockPath, { force: true });
 }
 
 export async function startDaemonProcess(
@@ -162,9 +188,9 @@ async function startManagedProcess<H extends ManagedHealth>(
   timeoutMs: number,
   processController: ProcessController,
 ): Promise<ManagedStatus & { readonly health?: H }> {
-  const current = await serviceStatus<H>(paths, processController);
+  const current = await serviceStatus<H>(paths, processController, paths.service === 'daemon' ? 60_000 : undefined);
   if (current.running) return current;
-  if (current.stale) await rm(paths.lockPath, { force: true });
+  await clearStaleInstance(current, paths, processController);
   const childEnv = { ...env };
   delete childEnv.CODEX_DAEMON_SHUTDOWN_SOCKET;
   delete childEnv.CODEX_TOOL_CALL_ID;
@@ -187,10 +213,10 @@ export async function stopWebProcess(brainPath: string, timeoutMs = 5000, proces
 }
 
 async function stopManagedProcess<H extends ManagedHealth>(paths: DaemonPaths, timeoutMs: number, processController: ProcessController): Promise<ManagedStatus & { readonly health?: H }> {
-  const current = await serviceStatus<H>(paths, processController);
+  const current = await serviceStatus<H>(paths, processController, paths.service === 'daemon' ? 60_000 : undefined);
   if (!current.running) {
-    if (current.stale) await rm(paths.lockPath, { force: true });
-    return serviceStatus<H>(paths, processController);
+    await clearStaleInstance(current, paths, processController);
+    return serviceStatus<H>(paths, processController, paths.service === 'daemon' ? 60_000 : undefined);
   }
   await atomicWrite(paths.stopPath, `${new Date().toISOString()}\n`);
   const deadline = Date.now() + timeoutMs;

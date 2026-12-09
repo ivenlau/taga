@@ -42,6 +42,10 @@ export interface DaemonRuntimeOptions {
   readonly watcherIntervalMs?: number;
   readonly leaseMs?: number;
   readonly maxAttempts?: number;
+  /** Attempts for infrastructure errors that resolve themselves (lock contention, deferred work). */
+  readonly maxRetriableAttempts?: number;
+  /** Per-job wall-clock limit; a hung handler becomes a failure instead of wedging the loop. */
+  readonly handlerTimeoutMs?: number;
   readonly handlers?: ReadonlyMap<string, DaemonJobHandler>;
   readonly watchers?: readonly DaemonWatcher[];
   readonly logger?: Logger;
@@ -83,6 +87,9 @@ export class DaemonRuntime {
     let nextWatcherAt = 0;
     try {
       health = this.health('running', startedAt, 0, 0, 0, 0, 0);
+      // Write the running heartbeat before the first job batch: a long job (semantic
+      // rebuild) can hold the first tick for minutes and starve the start readiness check.
+      await writeDaemonHealth(lease.paths.healthPath, health);
       while (signal?.aborted !== true && !await stopRequested(lease.paths.stopPath)) {
         const jobResult = await this.processJobs();
         let watcherRuns = 0;
@@ -135,20 +142,26 @@ export class DaemonRuntime {
       const handler = this.options.handlers?.get(job.kind);
       try {
         if (handler === undefined) throw new Error(`unsupported job kind: ${job.kind}`);
-        await handler(job);
+        await withTimeout(handler(job), this.options.handlerTimeoutMs ?? 600_000, `job handler timed out after ${this.options.handlerTimeoutMs ?? 600_000}ms: ${job.kind}`);
         this.database.completeJob(job.id, this.workerId);
         succeeded += 1;
         this.logger.info({ eventType: 'daemon.job_succeeded', jobId: job.id });
       } catch (error) {
         const message = safeError(error);
-        const maxAttempts = this.options.maxAttempts ?? 3;
+        // Lock contention and deferred work resolve in minutes (a rebuild holds the
+        // vector index that long); keep retrying slowly instead of burning the fast budget.
+        const retriable = RETRIABLE_ERROR_RE.test(message);
+        const maxAttempts = retriable ? (this.options.maxRetriableAttempts ?? 30) : (this.options.maxAttempts ?? 3);
+        const backoffMs = retriable
+          ? 60_000
+          : Math.min(60_000, 1000 * 2 ** Math.max(0, job.attempts - 1));
         const retryAt = job.attempts < maxAttempts
-          ? new Date(this.clock().getTime() + Math.min(60_000, 1000 * 2 ** Math.max(0, job.attempts - 1))).toISOString()
+          ? new Date(this.clock().getTime() + backoffMs).toISOString()
           : undefined;
         this.database.failJob(job.id, this.workerId, message, retryAt);
         failed += 1;
         lastError = message;
-        this.logger.error({ eventType: 'daemon.job_failed', jobId: job.id, errorCode: 'JOB_FAILED' });
+        this.logger.error({ eventType: 'daemon.job_failed', jobId: job.id, errorCode: 'JOB_FAILED', degraded: retriable });
       }
     }
     return { processed, succeeded, failed, ...(lastError === undefined ? {} : { lastError }) };
@@ -333,6 +346,19 @@ export function resolvedConsolidationConfig(config: ResolvedConfig): Consolidati
       ...(llm.perConsumerShare === undefined ? {} : { perConsumerShare: llm.perConsumerShare }),
     },
   };
+}
+
+/** Errors that resolve themselves over time: vector-index lock contention, deferred work, timeouts. */
+const RETRIABLE_ERROR_RE = /can't lock|lock read-write|rebuild in progress|deferred|timed out/iu;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error instanceof Error ? error : new Error(String(error))); },
+    );
+  });
 }
 
 function safeError(error: unknown): string {

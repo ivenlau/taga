@@ -1,4 +1,4 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseMemory, type Memory } from '../../domain/src/index.js';
 import { BrainLayout, parseMarkdownDocument, writeMarkdownDocument } from './markdown.js';
@@ -11,6 +11,7 @@ export interface StoredMemory {
 
 export class MarkdownMemoryRepository {
   private readonly bodies = new Map<string, string>();
+  private readonly paths = new Map<string, string>();
 
   constructor(private readonly brainPath: string) {}
 
@@ -31,6 +32,7 @@ export class MarkdownMemoryRepository {
         const parsed = parseMarkdownDocument(await readFile(path, 'utf8'));
         const memory = parseMemory(parsed.frontmatter);
         this.bodies.set(memory.id, parsed.body);
+        this.paths.set(memory.id, path);
         result.push({ memory, body: parsed.body, path });
       } catch {
         continue;
@@ -43,6 +45,11 @@ export class MarkdownMemoryRepository {
     const path = new BrainLayout(this.brainPath).memoryFilePath(memory.type, memory.scope, memory.id);
     const body = this.bodies.get(memory.id) ?? memory.summary;
     await writeMarkdownDocument(path, memory, body);
+    // type/scope changes relocate the file; drop the previous copy so scans never
+    // resurrect the stale frontmatter.
+    const previous = this.paths.get(memory.id);
+    if (previous !== undefined && previous !== path) await rm(previous, { force: true });
+    this.paths.set(memory.id, path);
     this.bodies.set(memory.id, body);
   }
 

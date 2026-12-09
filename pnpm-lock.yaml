@@ -114,6 +114,8 @@ importers:
         specifier: workspace:*
         version: link:../domain
 
+  packages/config: {}
+
   packages/context:
     dependencies:
       '@taga/domain':
@@ -132,6 +134,8 @@ importers:
       '@huggingface/transformers':
         specifier: 4.3.2
         version: 4.3.2(@types/node@24.19.2)
+
+  packages/learning: {}
 
   packages/metrics:
     dependencies:

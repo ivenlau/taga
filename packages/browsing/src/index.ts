@@ -77,17 +77,17 @@ export class BrainBrowser {
   }
 
   async detail(id: string, options: { readonly includeBody?: boolean; readonly includeEvidence?: boolean } = {}): Promise<BrainDetail | null> {
-    const record = (await this.records()).find((candidate) => candidate.memory.id === id);
+    const all = await this.records();
+    const record = all.find((candidate) => candidate.memory.id === id);
     if (record === undefined) return null;
     if (record.memory.status === 'forgotten' || record.memory.visibility === 'excluded') return null;
-    const related = (await this.records())
+    const related = all
       .filter(({ memory }) => browseable(memory) && memory.id !== id && relatedTo(record.memory, memory))
-      .concat((await this.records()).filter(({ memory }) => memory.supersedes === id || record.memory.supersedes === memory.id))
+      .concat(all.filter(({ memory }) => memory.supersedes === id || record.memory.supersedes === memory.id))
       .filter(({ memory }) => browseable(memory))
       .filter(({ memory }, index, all) => all.findIndex((candidate) => candidate.memory.id === memory.id) === index)
       .map(({ memory }) => ({ id: memory.id, type: memory.type, title: memory.title, relationship: relation(record.memory, memory) }));
-    const audit = this.database.listAuditEvents()
-      .filter((event) => event.subjectId === id)
+    const audit = this.database.listAuditEvents(id)
       .map((event) => {
         const reason = readReason(event.payload);
         return {
@@ -97,9 +97,14 @@ export class BrainBrowser {
           ...(reason === undefined ? {} : { reason }),
         };
       });
+    const projectId = record.memory.projectId;
     const evidence = options.includeEvidence === true
-      ? this.database.listEvidence()
-        .filter((event) => event.projectId === record.memory.projectId || event.refs.some((ref) => record.memory.sources.some((source) => ref.locator === source.locator || ref.hash === source.hash)))
+      ? this.database.listEvidence({ limit: 500 })
+        // Only evidence sharing a non-null project or an explicit source anchor counts;
+        // two undefined values must never match each other.
+        .filter((event) => (projectId !== undefined && projectId !== null && event.projectId === projectId)
+          || event.refs.some((ref) => record.memory.sources.some((source) => ref.locator === source.locator
+            || (ref.hash !== undefined && source.hash !== undefined && ref.hash === source.hash))))
         .map((event) => ({ id: event.id, source: event.source, occurredAt: event.occurredAt, sensitivity: event.sensitivity }))
       : [];
     return {

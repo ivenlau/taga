@@ -33,7 +33,7 @@ export interface AuditRecord extends AuditInput {
 
 export interface AuditLog {
   append(input: AuditInput): Promise<AuditRecord>;
-  list(): Promise<AuditRecord[]>;
+  list(filter?: { readonly subjectId?: string }): Promise<AuditRecord[]>;
 }
 
 export interface LifecycleActor {

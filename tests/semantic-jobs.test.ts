@@ -21,4 +21,21 @@ describe('semantic durable jobs', () => {
       await fixture.cleanup();
     }
   });
+
+  it('defers upsert and remove while a rebuild is running', async () => {
+    const fixture = await createTemporaryDirectory();
+    const database = new DatabaseStore(join(fixture.path, 'taga.db'));
+    try {
+      database.enqueueJob({ id: 'rebuild-1', kind: 'semantic.rebuild', payload: '{}' });
+      expect(database.acquireJob('rebuild-1', 'test-worker', 60_000)).not.toBeNull();
+      const handlers = semanticJobHandlers(fixture.path, database);
+      const upsertJob = { id: 'upsert-1', kind: 'semantic.upsert', payload: JSON.stringify({ memoryId: 'memory-1', contentHash: 'sha256:one' }) };
+      const removeJob = { id: 'remove-1', kind: 'semantic.remove', payload: JSON.stringify({ memoryId: 'memory-1' }) };
+      await expect(handlers.get('semantic.upsert')!(upsertJob as never)).rejects.toThrow('deferred');
+      await expect(handlers.get('semantic.remove')!(removeJob as never)).rejects.toThrow('deferred');
+    } finally {
+      database.close();
+      await fixture.cleanup();
+    }
+  });
 });
