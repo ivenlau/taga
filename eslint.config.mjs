@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'coverage/**', 'node_modules/**', 'npm-package/**', 'eslint.config.mjs'],
+    ignores: ['dist/**', 'coverage/**', 'node_modules/**', 'npm-package/**', 'eslint.config.mjs', 'apps/web/ui/**'],
   },
   eslint.configs.recommended,
   {
@@ -12,27 +12,6 @@ export default tseslint.config(
       globals: {
         console: 'readonly',
         process: 'readonly',
-      },
-    },
-  },
-  {
-    files: ['apps/web/public/**/*.js'],
-    languageOptions: {
-      globals: {
-        window: 'readonly',
-        document: 'readonly',
-        fetch: 'readonly',
-        localStorage: 'readonly',
-        setTimeout: 'readonly',
-        location: 'readonly',
-        URLSearchParams: 'readonly',
-        performance: 'readonly',
-        navigator: 'readonly',
-        Blob: 'readonly',
-        URL: 'readonly',
-        console: 'readonly',
-        Event: 'readonly',
-        MutationObserver: 'readonly',
       },
     },
   },

@@ -1,6 +1,5 @@
 import { join } from 'node:path';
-import { readdirSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DatabaseStore, contentHash, writeMarkdownDocument } from '../packages/storage/src/index.js';
@@ -802,23 +801,33 @@ describe('web workbench API', () => {
     expect(events).toContain('job.rerun');
   });
 
-  it('serves the frontend ES module graph with javascript MIME', async () => {
-    const modules = ['app.js'];
-    const walk = (dir: string, prefix: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory()) walk(join(dir, entry.name), `${prefix}${entry.name}/`);
-        else if (entry.name.endsWith('.js')) modules.push(`${prefix}${entry.name}`);
-      }
-    };
-    walk(join(process.cwd(), 'apps', 'web', 'public', 'js'), 'js/');
-    expect(modules.length).toBeGreaterThan(1);
-    for (const file of modules) {
-      const response = await fetch(`${base}/${file}`);
-      expect(response.status, file).toBe(200);
-      expect(response.headers.get('content-type') ?? '', file).toContain('javascript');
-      expect((await response.text()).length, file).toBeGreaterThan(0);
+  it('serves frontend assets with javascript MIME and falls back to the app shell', async () => {
+    // 静态服务契约用独立 fixture 验证，不依赖前端构建产物。
+    const staticRoot = join(fixture.path, 'static');
+    await mkdir(staticRoot, { recursive: true });
+    await writeFile(join(staticRoot, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>', 'utf8');
+    await writeFile(join(staticRoot, 'app.js'), 'export const x = 1;', 'utf8');
+    const fixtureServer = await startWebServer({ brainPath: join(fixture.path, 'brain-static'), port: 0, staticRoot });
+    try {
+      const js = await fetch(`${fixtureServer.url}/app.js`);
+      expect(js.status).toBe(200);
+      expect(js.headers.get('content-type') ?? '').toContain('javascript');
+      expect(await js.text()).toContain('export const x');
+
+      const index = await fetch(`${fixtureServer.url}/`);
+      expect(index.status).toBe(200);
+      expect(await index.text()).toContain('<div id="root">');
+
+      // SPA fallback：无扩展名的深链回应用外壳（history 路由可直接打开）
+      const deep = await fetch(`${fixtureServer.url}/memories/abc`);
+      expect(deep.status).toBe(200);
+      expect(await deep.text()).toContain('<div id="root">');
+
+      // 带扩展名的缺失资源仍然是 404，不回外壳
+      const missing = await fetch(`${fixtureServer.url}/assets/gone.js`);
+      expect(missing.status).toBe(404);
+    } finally {
+      await new Promise<void>((done) => fixtureServer.server.close(() => done()));
     }
-    const index = await (await fetch(`${base}/`)).text();
-    expect(index).toContain('<script type="module" src="/app.js"></script>');
   });
 });

@@ -1,0 +1,231 @@
+/* 应用外壳：侧栏 + 顶栏 + 内容区。
+ * 布局依据 layout.md › Adaptability（按宽度自适应、功能不缩水）与
+ * sidebars.md（可隐藏、≤2 级、随窗口收放）；关键操作不放窗口底部（layout.md › Desktop）。 */
+
+.shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ---------- 侧栏 ---------- */
+
+.sidebar {
+  flex: none;
+  width: var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--border-soft);
+  transition: width var(--motion-base) var(--motion-ease);
+  overflow: hidden;
+}
+
+.shell-collapsed .sidebar {
+  width: var(--sidebar-rail);
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--topbar-height);
+  padding: 0 var(--space-3);
+  flex: none;
+}
+
+.brand-mark {
+  font-size: 18px;
+  color: var(--accent);
+  line-height: 1;
+}
+
+.brand-name {
+  font: 600 var(--text-headline);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.shell-collapsed .brand-name {
+  display: none;
+}
+
+.sidebar-toggle {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.sidebar-toggle:hover {
+  background: var(--border-soft);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  overflow-y: auto;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.nav-item:hover {
+  background: var(--border-soft);
+  text-decoration: none;
+  color: var(--text);
+}
+
+.nav-item[aria-current='page'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.nav-icon {
+  width: 18px;
+  text-align: center;
+  flex: none;
+  font-size: 14px;
+}
+
+.shell-collapsed .nav-label {
+  display: none;
+}
+
+.shell-collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+
+/* ---------- 顶栏 ---------- */
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--topbar-height);
+  padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-raised);
+}
+
+.topbar-title {
+  font: 600 var(--text-headline);
+  white-space: nowrap;
+}
+
+.top-search {
+  width: min(320px, 38vw);
+}
+
+.top-search input {
+  width: 100%;
+  background: var(--surface-sunken);
+}
+
+.appearance-picker select {
+  height: var(--control-height);
+  background: var(--surface-sunken);
+  border-color: transparent;
+  color: var(--text-secondary);
+  max-width: 150px;
+}
+
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-6);
+}
+
+.content > * {
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+/* ---------- 移动端抽屉（<760：侧栏变抽屉，功能不减） ---------- */
+
+.drawer-toggle {
+  display: none;
+  width: var(--hit-min);
+  height: var(--hit-min);
+  border-radius: var(--radius-control);
+  font-size: 18px;
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.drawer-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgb(var(--backdrop));
+  border: 0;
+  z-index: 40;
+}
+
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform var(--motion-base) var(--motion-ease);
+    width: var(--sidebar-width);
+    box-shadow: 0 0 24px rgb(var(--shadow-color));
+  }
+
+  .shell-drawer-open .sidebar {
+    transform: translateX(0);
+  }
+
+  .shell-collapsed .sidebar {
+    width: var(--sidebar-width);
+  }
+
+  .shell-collapsed .brand-name,
+  .shell-collapsed .nav-label {
+    display: initial;
+  }
+
+  .shell-collapsed .nav-item {
+    justify-content: flex-start;
+    padding: 0 var(--space-3);
+  }
+
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .drawer-toggle {
+    display: block;
+  }
+
+  .shell-drawer-open .drawer-backdrop {
+    display: block;
+  }
+
+  .content {
+    padding: var(--space-4);
+  }
+}

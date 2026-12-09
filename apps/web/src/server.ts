@@ -31,6 +31,8 @@ import { DEFAULT_THEME_ID, THEMES } from './themes.js';
 
 export interface WebServerOptions {
   readonly brainPath: string;
+  /** 静态资源根目录；默认按 dist → 源码布局自动探测。 */
+  readonly staticRoot?: string;
   readonly now?: () => Date;
   readonly semanticMode?: 'off' | 'shadow' | 'on';
   readonly modelPath?: string;
@@ -86,10 +88,11 @@ class HttpError extends Error {
 
 function publicDir(): string {
   const here = dirname(fileURLToPath(import.meta.url));
+  // 编译运行（dist/apps/web/src）命中第一个；源码运行（apps/web/src，如 vitest）命中第二个。
   const candidates = [
     join(here, '..', 'public'),
-    join(here, '..', '..', '..', '..', 'apps', 'web', 'public'),
-    join(here, '..', '..', '..', 'public'),
+    join(here, '..', '..', '..', 'dist', 'apps', 'web', 'public'),
+    join(here, '..', '..', '..', '..', 'dist', 'apps', 'web', 'public'),
   ];
   for (const candidate of candidates) {
     if (existsSync(join(candidate, 'index.html'))) return candidate;
@@ -145,7 +148,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
   mkdirSync(brainPath, { recursive: true });
   const databasePath = join(brainPath, 'taga.db');
   const now = options.now ?? (() => new Date());
-  const staticRoot = publicDir();
+  const staticRoot = options.staticRoot ?? publicDir();
 
   const routes: Route[] = [
     { method: 'GET', segments: ['api', 'themes'], handler: () => ({ themes: THEMES, default: DEFAULT_THEME_ID }) },
@@ -1942,6 +1945,11 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       res.writeHead(200, { 'content-type': CONTENT_TYPES[extname(target)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch {
+      // SPA fallback：无扩展名的未知路径回应用外壳；带扩展名的资源缺失仍是 404。
+      if (extname(relative) !== '') {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found');
+        return;
+      }
       const fallback = await readFile(join(staticRoot, 'index.html'));
       res.writeHead(200, { 'content-type': CONTENT_TYPES['.html']!, 'cache-control': 'no-cache' });
       res.end(fallback);
