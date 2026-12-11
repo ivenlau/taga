@@ -692,6 +692,22 @@ export class DatabaseStore {
     return row.n;
   }
 
+  /** 按天聚合的审计事件计数（概览趋势图）：召回 recall / 变更 writes / 总数。 */
+  auditDailyCounts(sinceIso: string): readonly { day: string; recall: number; writes: number; total: number }[] {
+    return this.database
+      .prepare(
+        `SELECT substr(occurred_at, 1, 10) AS day,
+           SUM(CASE WHEN instr(event_type, 'recall') > 0 THEN 1 ELSE 0 END) AS recall,
+           SUM(CASE WHEN instr(event_type, 'recall') = 0 AND (event_type LIKE 'memory.%' OR event_type LIKE 'lifecycle.%' OR event_type LIKE 'config.%') THEN 1 ELSE 0 END) AS writes,
+           COUNT(*) AS total
+         FROM audit_events
+         WHERE occurred_at >= ?
+         GROUP BY day
+         ORDER BY day`,
+      )
+      .all(sinceIso) as Array<{ day: string; recall: number; writes: number; total: number }>;
+  }
+
   private auditWhereClause(filter: AuditEventQuery): { sql: string; params: unknown[] } {
     const clauses: string[] = [];
     const params: unknown[] = [];

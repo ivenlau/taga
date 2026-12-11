@@ -175,6 +175,7 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
     { method: 'POST', segments: ['api', 'packs', ':id', 'toggle'], handler: (ctx) => togglePack(ctx) },
     { method: 'POST', segments: ['api', 'packs', ':id', 'remove'], handler: (ctx) => removePack(ctx) },
     { method: 'GET', segments: ['api', 'audit'], handler: (ctx) => auditLog(ctx) },
+    { method: 'GET', segments: ['api', 'stats', 'audit-daily'], handler: (ctx) => auditDaily(ctx) },
     { method: 'GET', segments: ['api', 'garden'], handler: (ctx) => gardenList(ctx) },
     { method: 'GET', segments: ['api', 'garden', ':id'], handler: (ctx) => gardenDetail(ctx) },
     { method: 'POST', segments: ['api', 'garden', 'scan'], handler: () => gardenScan() },
@@ -1457,6 +1458,18 @@ export function createWebServer(options: WebServerOptions): { readonly server: S
       const items = (await audit.list({ ...filter, limit, offset })).map(compactAudit);
       const total = await audit.count(filter);
       return { items, total, offset, limit };
+    } finally {
+      database.close();
+    }
+  }
+
+  /** 概览趋势图数据：按天聚合的审计事件（召回 / 变更 / 总数）。 */
+  function auditDaily(ctx: RouteContext): unknown {
+    const database = openDatabase();
+    try {
+      const days = Math.min(365, Math.max(1, Number(ctx.url.searchParams.get('days') ?? '30') || 30));
+      const since = new Date(Date.now() - days * 86_400_000).toISOString();
+      return { days, items: database.auditDailyCounts(since) };
     } finally {
       database.close();
     }

@@ -1,8 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { Alert, Button, Card, Col, Flex, Input, List, Progress, Radio, Row, Select, Space, Switch, Tag, Typography } from 'antd';
+import { DownloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../lib/api';
-import { Badge, EmptyState, Panel, SkeletonRows } from '../components/ui';
-import '../styles/pages.css';
+import { useOverlay } from '../components/overlays';
+import { downloadFile, EmptyState, Kv, StatusBadge } from '../components/ui';
 
 interface SearchItem {
   id: string;
@@ -12,7 +14,8 @@ interface SearchItem {
   summary: string;
   excerpt: string;
   score: number;
-  relevance: string;
+  lexicalScore?: number;
+  semanticScore?: number;
   matchReason: string[];
   source: string;
 }
@@ -28,101 +31,219 @@ interface SearchResponse {
   note: string;
 }
 
-/**
- * 搜索：查询参数进 URL；explain=true 一次请求带回被 draft/candidate 排除的结果池
- * （旧版要打两次请求）。
- */
 export function SearchPage() {
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
-  const semantic = params.get('semantic') ?? 'off';
   const includeDraft = params.get('includeDraft') === 'true';
+  const semantic = params.get('semantic') ?? 'on';
+  const scopeParam = params.get('scope') ?? 'all';
+  const scopeIdParam = params.get('scopeId') ?? '';
+  const { toast } = useOverlay();
+  const [result, setResult] = useState<SearchResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const lastResult = useRef<SearchResponse | null>(null);
+  const [qText, setQText] = useState(q);
+  const [projectOptions, setProjectOptions] = useState<readonly (readonly [string, string])[]>([]);
 
-  const query = new URLSearchParams({ q, semantic, explain: 'true' });
-  if (includeDraft) query.set('includeDraft', 'true');
+  useEffect(() => {
+    api.get<{ items: { id: string; name: string }[] }>('/api/projects')
+      .then((data) => setProjectOptions((data.items ?? []).map((p) => [`project:${p.id}`, `项目：${p.name}`] as const)))
+      .catch(() => setProjectOptions([]));
+  }, []);
 
-  const search = useQuery({
-    queryKey: ['search', query.toString()],
-    queryFn: () => api.get<SearchResponse>(`/api/search?${query.toString()}`),
-    enabled: q.trim() !== '',
-  });
+  const scopeValue = scopeParam === 'global' || scopeParam === 'all' ? scopeParam : `project:${scopeIdParam}`;
 
-  const update = (key: string, value: string): void => {
-    const next = new URLSearchParams(params);
-    if (value === '') next.delete(key);
-    else next.set(key, value);
-    setParams(next);
+  const run = async (overrides?: { q?: string; semantic?: string; includeDraft?: boolean; scope?: string }): Promise<void> => {
+    const query = (overrides?.q ?? qText).trim();
+    if (query === '') return;
+    const sem = overrides?.semantic ?? semantic;
+    const draft = overrides?.includeDraft ?? includeDraft;
+    const scopeValueNow = overrides?.scope ?? scopeValue;
+    const scopeParams: Record<string, string> = scopeValueNow === 'all'
+      ? { scope: 'all' }
+      : scopeValueNow === 'global'
+        ? { scope: 'global' }
+        : { scope: 'project', scopeId: scopeValueNow.slice('project:'.length) };
+    const searchQuery = new URLSearchParams({ q: query, semantic: sem, explain: 'true', ...scopeParams, ...(draft ? { includeDraft: 'true' } : {}) });
+    setParams(new URLSearchParams(searchQuery));
+    setBusy(true);
+    setError(null);
+    const started = performance.now();
+    try {
+      const data = await api.get<SearchResponse>(`/api/search?${searchQuery.toString()}`);
+      setElapsed(Math.round(performance.now() - started));
+      setResult(data);
+      lastResult.current = data;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
+  useEffect(() => {
+    if (q !== '') void run({ q });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 首次进入按 URL 参数执行
+  }, []);
+
+  const excluded = result?.excluded?.items ?? [];
+  const poolSize = (result?.items.length ?? 0) + (result?.excluded?.total ?? 0);
+
   return (
-    <div>
-      <div className="filter-bar">
-        <input
-          type="search"
-          className="search-wide"
-          placeholder="搜索记忆…"
-          aria-label="搜索"
-          defaultValue={q}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') update('q', event.currentTarget.value.trim());
-          }}
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <Flex gap={12} wrap align="center">
+        <Input
+          size="large"
+          placeholder="输入查询词，例如：sqlite 并发 锁"
+          value={qText}
+          onChange={(event) => setQText(event.target.value)}
+          onPressEnter={() => void run()}
+          style={{ flex: 1, minWidth: 260 }}
+          prefix={<SearchOutlined style={{ opacity: 0.5 }} />}
         />
-        <select aria-label="语义检索" value={semantic} onChange={(event) => update('semantic', event.target.value)}>
-          <option value="off">语义 · 关</option>
-          <option value="shadow">语义 · 影子</option>
-          <option value="on">语义 · 开</option>
-        </select>
-        <label className="row">
-          <input type="checkbox" checked={includeDraft} onChange={(event) => update('includeDraft', event.target.checked ? 'true' : '')} />
-          含 draft / 候选
-        </label>
-      </div>
+        <Select
+          size="large"
+          style={{ width: 200 }}
+          value={scopeValue}
+          options={[['all', '全部范围'], ['global', '全局（global）'], ...projectOptions].map(([value, label]) => ({ value, label }))}
+          onChange={(value) => void run({ scope: value })}
+          title="调试台默认全部范围；Agent 侧无项目上下文时只搜 global"
+        />
+        <Button size="large" type="primary" loading={busy} onClick={() => void run()}>检索</Button>
+      </Flex>
 
-      {q.trim() === '' ? (
-        <Panel title="搜索"><EmptyState title="输入关键词开始搜索" hint="支持标题、摘要与正文的混合检索" /></Panel>
-      ) : search.isPending ? <SkeletonRows rows={5} /> : search.isError ? (
-        <Panel title="搜索"><EmptyState title="搜索失败" hint={search.error.message} /></Panel>
-      ) : (
-        <>
-          <p className="muted" style={{ marginBottom: 'var(--space-3)' }}>{search.data.note}</p>
-          {search.data.items.length === 0 ? (
-            <Panel title="结果"><EmptyState title="没有匹配的记忆" /></Panel>
-          ) : (
-            <ul className="related-list">
-              {search.data.items.map((item) => (
-                <li key={item.id}>
-                  <Link to={`/memories/${item.id}`} className="related-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                    <div className="detail-meta">
-                      <Badge tone={item.status === 'active' ? 'ok' : 'warn'}>{item.status}</Badge>
-                      <strong>{item.title}</strong>
-                      <Badge tone="info">{item.source}</Badge>
-                      <span className="faint">{item.relevance} · score {item.score.toFixed(3)}</span>
-                    </div>
-                    <p className="muted">{item.excerpt}</p>
-                    <span className="faint">{item.matchReason.join(' · ')}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
+      <Flex gap={12} align="center" wrap>
+        <Typography.Text type="secondary" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>semantic_mode</Typography.Text>
+        <Radio.Group
+          size="small"
+          value={semantic}
+          optionType="button"
+          options={['off', 'shadow', 'on']}
+          onChange={(event) => void run({ semantic: event.target.value })}
+        />
+        <Tag>k: 10</Tag>
+        <Tag>equal-weight RRF</Tag>
+        <Space size={8}>
+          <Switch size="small" checked={includeDraft} onChange={(checked) => void run({ includeDraft: checked })} />
+          <Typography.Text type="secondary" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>include_draft（结果标记并降权）</Typography.Text>
+        </Space>
+        <div style={{ flex: 1 }} />
+        {result !== null ? (
+          <Typography.Text type="secondary" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
+            耗时 {elapsed}ms · {result.semanticAvailable ? 'hybrid RRF' : 'FTS5 词法'}{result.degraded ? '（降级）' : ''}
+          </Typography.Text>
+        ) : null}
+      </Flex>
 
-          {search.data.excluded !== undefined && search.data.excluded.items.length > 0 ? (
-            <Panel title={`被排除的 draft / 候选（${search.data.excluded.total}）`}>
-              <p className="muted">这些结果命中了查询，但按默认召回规则未进入结果。</p>
-              <ul className="related-list">
-                {search.data.excluded.items.map((item) => (
-                  <li key={item.id}>
-                    <Link to={`/memories/${item.id}`} className="related-item">
-                      <Badge tone="warn">{item.status}</Badge>
-                      <span>{item.title}</span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Panel>
-          ) : null}
-        </>
-      )}
-    </div>
+      <Row gutter={16}>
+        <Col xs={24} lg={16}>
+          <Card
+            title={result !== null ? `召回结果 ${result.items.length} / 候选池 ${poolSize}` : '召回结果'}
+            extra={<Space><Typography.Text type="secondary" style={{ fontSize: 11 }}>词法 FTS</Typography.Text><Typography.Text type="secondary" style={{ fontSize: 11 }}>语义 SEM</Typography.Text><Typography.Text type="secondary" style={{ fontSize: 11 }}>融合 RRF</Typography.Text></Space>}
+          >
+            {busy
+              ? <Card loading />
+              : error !== null
+                ? <Alert type="error" showIcon message={`检索失败：${error}`} />
+                : result === null
+                  ? <EmptyState text="输入查询词开始调试召回" />
+                  : result.items.length === 0
+                    ? <EmptyState text="没有命中结果" />
+                    : (
+                      <List
+                        dataSource={result.items}
+                        renderItem={(item, index) => (
+                          <List.Item>
+                            <Flex gap={12} align="flex-start" style={{ width: '100%' }}>
+                              <Tag color={index === 0 ? 'blue' : 'default'} style={{ borderRadius: 6 }}>{index + 1}</Tag>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <Space size={8} wrap>
+                                  <Link to={`/memories/${item.id}`}><b style={{ fontSize: 14 }}>{item.title || item.id}</b></Link>
+                                  <StatusBadge status={item.status} />
+                                  <Typography.Text type="secondary" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>{item.id}</Typography.Text>
+                                </Space>
+                                {item.summary ? <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>{item.summary}</div> : null}
+                                {item.excerpt ? <div style={{ fontSize: 12, opacity: 0.5, marginTop: 2 }}>{item.excerpt}{item.excerpt.length >= 160 ? '…' : ''}</div> : null}
+                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>命中词：{(item.matchReason ?? []).join(' · ') || '—'}</div>
+                              </div>
+                              <div style={{ width: 220, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                {([
+                                  ['FTS', item.lexicalScore ?? item.score, '#8FAFD8'],
+                                  ['SEM', item.semanticScore ?? null, '#E8BC62'],
+                                  ['RRF', item.score, '#6FBEA4'],
+                                ] as const).map(([k, v, c]) => (
+                                  <Flex key={k} gap={6} align="center">
+                                    <Tag style={{ width: 44, textAlign: 'center', margin: 0 }}>{k}</Tag>
+                                    <Progress percent={v === null ? 0 : Math.round(Math.min(1, v) * 100)} showInfo={false} size="small" strokeColor={c} style={{ flex: 1 }} />
+                                    <Typography.Text type="secondary" style={{ width: 46, textAlign: 'right', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>{v === null ? '降级' : Number(v).toFixed(2)}</Typography.Text>
+                                  </Flex>
+                                ))}
+                              </div>
+                            </Flex>
+                          </List.Item>
+                        )}
+                      />
+                    )}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={8}>
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Card title="召回解释 / TRACE" size="small">
+              <Kv rows={[
+                ['请求', 'memory_search · web'], ['检索', 'FTS5（BM25 词项加权）'], ['降级', '语义不可用时自动纯词法'], ['审计', 'recall 事件可回放'],
+              ]} />
+            </Card>
+            <Card title="纳入 / 排除" size="small">
+              {result === null
+                ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>执行检索后展示逐条原因。</Typography.Text>
+                : (
+                  <>
+                    <Typography.Text strong style={{ fontSize: 12 }}>纳入 {result.items.length} 条</Typography.Text>
+                    {result.items.slice(0, 3).map((i) => (
+                      <div key={i.id} style={{ background: 'rgba(92,90,86,.06)', borderRadius: 6, padding: '10px 12px', marginTop: 6 }}>
+                        <div style={{ fontSize: 12 }}><b>{i.title || i.id}</b></div>
+                        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, opacity: 0.6 }}>{i.id}</div>
+                        <div style={{ fontSize: 11, opacity: 0.5 }}>{(i.matchReason ?? []).join(' · ') || '词法命中'} · RRF 排名 {result.items.indexOf(i) + 1}</div>
+                      </div>
+                    ))}
+                    <Typography.Text strong style={{ fontSize: 12, display: 'block', marginTop: 10 }}>排除 {excluded.length} 条（透明可查）</Typography.Text>
+                    {excluded.length === 0
+                      ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>无排除项</Typography.Text>
+                      : excluded.slice(0, 3).map((i) => (
+                        <div key={i.id} style={{ background: 'rgba(92,90,86,.06)', borderRadius: 6, padding: '10px 12px', marginTop: 6 }}>
+                          <div style={{ fontSize: 12 }}><b>{i.title || i.id}</b></div>
+                          <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, opacity: 0.6 }}>{i.id}</div>
+                          <div style={{ fontSize: 11, opacity: 0.5 }}>{i.status === 'draft' ? 'draft 未确认 —— 默认不进入召回（include_draft 可见并降权）' : '词法 / 语义相关度未进入前 k —— 见候选池对比'}</div>
+                        </div>
+                      ))}
+                  </>
+                )}
+            </Card>
+            <Card size="small" style={{ background: 'rgba(92,90,86,.05)', borderColor: 'var(--ant-color-primary, #5C5A56)' }}>
+              <Typography.Text strong style={{ fontSize: 13 }}>权重与降级</Typography.Text>
+              <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.6, margin: '8px 0 12px' }}>
+                {result !== null
+                  ? `${result.note} · semantic_mode=${result.semanticMode} · semanticAvailable=${result.semanticAvailable} · scope=${result.scope}`
+                  : 'equal-weight RRF（词法 0.5 / 语义 0.5）。语义不可用时自动降级纯 FTS5 并记录降级审计。include_draft 打开时结果标记并降权（×0.5）。'}
+              </div>
+              <Button
+                icon={<DownloadOutlined />}
+                onClick={() => {
+                  const last = lastResult.current;
+                  if (last === null) { toast('warn', '暂无结果', '先执行一次检索'); return; }
+                  downloadFile('taga-search-trace.json', JSON.stringify(last, null, 2), 'application/json');
+                  toast('ok', '已下载调试 JSON', '包含召回结果与纳入/排除说明');
+                }}
+              >
+                导出调试 JSON
+              </Button>
+            </Card>
+          </Space>
+        </Col>
+      </Row>
+    </Space>
   );
 }

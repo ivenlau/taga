@@ -9,6 +9,10 @@ const here = (relative: string): string => fileURLToPath(new URL(relative, impor
 export default defineConfig({
   root: here('.'),
   plugins: [react()],
+  resolve: {
+    // @antv/component 未声明 tslib 依赖（pnpm 严格隔离下解析不到）；显式指到根依赖。
+    alias: { tslib: fileURLToPath(import.meta.resolve('tslib')) },
+  },
   build: {
     outDir: here('../../../dist/apps/web/public'),
     emptyOutDir: true,

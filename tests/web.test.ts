@@ -801,6 +801,46 @@ describe('web workbench API', () => {
     expect(events).toContain('job.rerun');
   });
 
+  it('aggregates audit events by day for the overview trend charts', async () => {
+    const brain = join(fixture.path, 'brain');
+    const day = (offset: number): string => new Date(Date.now() - offset * 86_400_000).toISOString();
+    const direct = new DatabaseStore(join(brain, 'taga.db'));
+    try {
+      const event = (id: string, eventType: string, occurredAt: string): void => {
+        direct.appendAuditEvent({
+          id,
+          eventType,
+          actor: 'web',
+          subjectType: 'memory',
+          subjectId: 'mem-chart',
+          eventHash: `hash-${id}`,
+          payload: '{}',
+          occurredAt,
+        });
+      };
+      event('d1', 'memory.recalled', day(1));
+      event('d2', 'memory.created', day(1));
+      event('d3', 'lifecycle.activate', day(1));
+      event('d4', 'memory.created', day(0));
+      event('d5', 'memory.recalled', day(60));
+    } finally {
+      direct.close();
+    }
+
+    const page = await call('/api/stats/audit-daily?days=30');
+    expect(page.status).toBe(200);
+    const body = page.data as { days: number; items: { day: string; recall: number; writes: number; total: number }[] };
+    expect(body.days).toBe(30);
+    const today = body.items.find((item) => item.day === day(0).slice(0, 10));
+    expect(today?.writes).toBe(1);
+    const yesterday = body.items.find((item) => item.day === day(1).slice(0, 10));
+    expect(yesterday?.recall).toBe(1);
+    expect(yesterday?.writes).toBe(2);
+    expect(yesterday?.total).toBe(3);
+    // 60 天前的事件超出窗口
+    expect(body.items.some((item) => item.day === day(60).slice(0, 10))).toBe(false);
+  });
+
   it('serves frontend assets with javascript MIME and falls back to the app shell', async () => {
     // 静态服务契约用独立 fixture 验证，不依赖前端构建产物。
     const staticRoot = join(fixture.path, 'static');

@@ -1,147 +1,149 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import './shell.css';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Badge, Breadcrumb, Input, Layout, Menu } from 'antd';
+import {
+  AppstoreOutlined, BookOutlined, BulbOutlined, DatabaseOutlined, DashboardOutlined,
+  FolderOutlined, HistoryOutlined, InboxOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined,
+} from '@ant-design/icons';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { ThemePicker } from '../lib/theme';
+import { OverlayProvider } from './overlays';
 
-interface NavItem {
-  readonly to: string;
-  readonly label: string;
-  readonly icon: string;
-  readonly match: (pathname: string) => boolean;
+/* ---------- 侧栏计数 ---------- */
+
+interface NavCounts {
+  review: number;
+  garden: number;
+  setNavCounts(review: number, garden: number): void;
 }
 
-const NAV: readonly NavItem[] = [
-  { to: '/', label: '总览', icon: '◫', match: (p) => p === '/' },
-  { to: '/review', label: '审核队列', icon: '✓', match: (p) => p.startsWith('/review') },
-  { to: '/memories', label: '记忆', icon: '▤', match: (p) => p.startsWith('/memories') },
-  { to: '/search', label: '搜索', icon: '⌕', match: (p) => p.startsWith('/search') },
-  { to: '/garden', label: '整理花园', icon: '✂', match: (p) => p.startsWith('/garden') },
-  { to: '/candidates', label: '候选', icon: '◇', match: (p) => p.startsWith('/candidates') },
-  { to: '/context', label: '上下文', icon: '¶', match: (p) => p.startsWith('/context') },
-  { to: '/packs', label: '知识包', icon: '▦', match: (p) => p.startsWith('/packs') },
-  { to: '/projects', label: '项目', icon: '⬡', match: (p) => p.startsWith('/projects') },
-  { to: '/audit', label: '审计', icon: '⛓', match: (p) => p.startsWith('/audit') },
-  { to: '/system', label: '系统', icon: '⚙', match: (p) => p.startsWith('/system') },
-];
+const NavCountsContext = createContext<NavCounts>({ review: 0, garden: 0, setNavCounts: () => undefined });
 
-const TITLES: readonly (readonly [string, string])[] = [
-  ['/', '总览'],
-  ['/review', '审核队列'],
-  ['/memories', '记忆'],
-  ['/search', '搜索'],
-  ['/garden', '整理花园'],
-  ['/candidates', '候选'],
-  ['/context', '上下文'],
-  ['/packs', '知识包'],
-  ['/projects', '项目'],
-  ['/audit', '审计'],
-  ['/system', '系统'],
-];
-
-type Appearance = 'auto' | 'light' | 'dark';
-
-function applyAppearance(appearance: Appearance): void {
-  if (appearance === 'auto') document.documentElement.removeAttribute('data-appearance');
-  else document.documentElement.setAttribute('data-appearance', appearance);
+export function useNavCounts(): NavCounts {
+  return useContext(NavCountsContext);
 }
+
+/* ---------- 路由 → 标题 / 面包屑 ---------- */
+
+const PAGES: Record<string, { title: string; crumb: string[] }> = {
+  overview: { title: '概览', crumb: ['brain', '总览'] },
+  memories: { title: '记忆库', crumb: ['brain', '记忆库'] },
+  review: { title: '审核队列', crumb: ['brain', '治理', '审核'] },
+  candidates: { title: '知识候选', crumb: ['brain', '蒸馏与反思', '候选'] },
+  garden: { title: '记忆花园', crumb: ['brain', '治理', '花园'] },
+  search: { title: '搜索与召回调试', crumb: ['brain', '检索', '调试'] },
+  context: { title: '上下文拓展包', crumb: ['brain', '会话', '上下文拓展包'] },
+  audit: { title: '审计与时间线', crumb: ['brain', '审计'] },
+  projects: { title: '项目与会话', crumb: ['brain', '项目'] },
+  packs: { title: '知识包', crumb: ['brain', '知识包'] },
+  system: { title: '系统与设置', crumb: ['brain', '系统'] },
+};
+
+function titleFor(pathname: string): { title: string; crumb: string[] } {
+  const segments = pathname.split('/').filter(Boolean);
+  const head = segments[0] ?? 'overview';
+  if (head === 'memories' && segments[1] === 'new') return { title: '记忆编辑', crumb: ['brain', '记忆库', '新建'] };
+  if (head === 'memories' && segments[1] !== undefined && segments[2] === 'edit') return { title: '记忆编辑', crumb: ['brain', '记忆库', segments[1], '编辑'] };
+  if (head === 'memories' && segments[1] !== undefined) return { title: '记忆详情', crumb: ['brain', '记忆库', segments[1]] };
+  return PAGES[head] ?? PAGES.overview!;
+}
+
+/* ---------- 导航 ---------- */
+
+const NAV: readonly { readonly key: string; readonly to: string; readonly label: string; readonly icon: ReactNode }[] = [
+  { key: 'overview', to: '/', label: '概览', icon: <DashboardOutlined /> },
+  { key: 'memories', to: '/memories', label: '记忆库', icon: <DatabaseOutlined /> },
+  { key: 'review', to: '/review', label: '审核队列', icon: <InboxOutlined /> },
+  { key: 'candidates', to: '/candidates', label: '知识候选', icon: <ThunderboltOutlined /> },
+  { key: 'garden', to: '/garden', label: '记忆花园', icon: <BulbOutlined /> },
+  { key: 'search', to: '/search', label: '搜索调试', icon: <SearchOutlined /> },
+  { key: 'context', to: '/context', label: '上下文拓展包', icon: <AppstoreOutlined /> },
+  { key: 'audit', to: '/audit', label: '审计与时间线', icon: <HistoryOutlined /> },
+  { key: 'projects', to: '/projects', label: '项目与会话', icon: <FolderOutlined /> },
+  { key: 'packs', to: '/packs', label: '知识包', icon: <BookOutlined /> },
+  { key: 'system', to: '/system', label: '系统与设置', icon: <SettingOutlined /> },
+];
 
 export function Shell() {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState<boolean>(() => localStorage.getItem('taga.sidebar') === 'collapsed');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [appearance, setAppearance] = useState<Appearance>(() => (localStorage.getItem('taga.appearance') as Appearance | null) ?? 'auto');
   const [searchText, setSearchText] = useState('');
+  const [counts, setCounts] = useState({ review: 0, garden: 0 });
+  const { title, crumb } = titleFor(location.pathname);
 
-  useEffect(() => {
-    applyAppearance(appearance);
-    localStorage.setItem('taga.appearance', appearance);
-  }, [appearance]);
+  const setNavCounts = (review: number, garden: number): void => setCounts({ review, garden });
 
-  // 路由切换关闭移动端抽屉
-  useEffect(() => {
-    setDrawerOpen(false);
-  }, [location.pathname]);
-
-  // 窗口变窄自动收起侧栏（sidebars.md › macOS：Mail 式随窗口收放）
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 1100px)');
-    const onChange = (): void => setCollapsed(media.matches);
-    onChange();
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
-  }, []);
-
-  const toggleCollapsed = (): void => {
-    setCollapsed((value) => {
-      const next = !value;
-      localStorage.setItem('taga.sidebar', next ? 'collapsed' : 'expanded');
-      return next;
-    });
-  };
-
-  const title = TITLES.find(([prefix]) => (prefix === '/' ? location.pathname === '/' : location.pathname.startsWith(prefix)))?.[1] ?? 'Taga';
-
-  const runSearch = (): void => {
-    const q = searchText.trim();
-    if (q.length > 0) navigate(`/search?q=${encodeURIComponent(q)}`);
-  };
+  const segments = location.pathname.split('/').filter(Boolean);
+  const selectedKey = segments[0] ?? 'overview';
 
   return (
-    <div className={`shell${collapsed ? ' shell-collapsed' : ''}${drawerOpen ? ' shell-drawer-open' : ''}`}>
-      <aside className="sidebar" aria-label="主导航">
-        <div className="sidebar-brand">
-          <span className="brand-mark" aria-hidden="true">▣</span>
-          <span className="brand-name">Taga</span>
-          <button type="button" className="sidebar-toggle" onClick={toggleCollapsed} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}>
-            {collapsed ? '»' : '«'}
-          </button>
-        </div>
-        <nav className="sidebar-nav">
-          {NAV.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.to === '/'} className="nav-item" aria-current={item.match(location.pathname) ? 'page' : undefined}>
-              <span className="nav-icon" aria-hidden="true">{item.icon}</span>
-              <span className="nav-label">{item.label}</span>
-            </NavLink>
-          ))}
-        </nav>
-      </aside>
-
-      {drawerOpen ? <button type="button" className="drawer-backdrop" aria-label="关闭导航" onClick={() => setDrawerOpen(false)} /> : null}
-
-      <div className="main">
-        <header className="topbar">
-          <button type="button" className="drawer-toggle" aria-label="打开导航" onClick={() => setDrawerOpen(true)}>☰</button>
-          <h1 className="topbar-title">{title}</h1>
-          <div className="spacer" />
-          <form
-            className="top-search"
-            role="search"
-            onSubmit={(event) => {
-              event.preventDefault();
-              runSearch();
+    <NavCountsContext.Provider value={{ review: counts.review, garden: counts.garden, setNavCounts }}>
+      <OverlayProvider>
+        {/* 固定视口外壳：侧栏与顶栏不随内容滚动，仅内容区内部滚动 */}
+        <Layout style={{ height: '100vh', overflow: 'hidden' }}>
+          <Layout.Sider
+            collapsible
+            collapsed={collapsed}
+            onCollapse={(value) => {
+              setCollapsed(value);
+              localStorage.setItem('taga.sidebar', value ? 'collapsed' : 'expanded');
             }}
+            width={224}
+            breakpoint="lg"
+            theme="light"
+            style={{ height: '100vh', overflowY: 'auto' }}
           >
-            <input
-              type="search"
-              placeholder="搜索记忆…"
-              aria-label="搜索记忆"
-              value={searchText}
-              onChange={(event) => setSearchText(event.target.value)}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 16px 8px' }}>
+              <div style={{ width: 30, height: 30, borderRadius: 8, background: 'var(--ant-color-primary, #5C5A56)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700 }}>▣</div>
+              {!collapsed ? <span style={{ fontSize: 17, fontWeight: 700 }}>Taga</span> : null}
+            </div>
+            <Menu
+              mode="inline"
+              selectedKeys={[selectedKey]}
+              items={NAV.map((item) => ({
+                key: item.key,
+                icon: item.icon,
+                label: item.key === 'review'
+                  ? <span>{item.label}{counts.review > 0 ? <Badge count={counts.review} size="small" style={{ marginLeft: 8 }} /> : null}</span>
+                  : item.key === 'garden'
+                    ? <span>{item.label}{counts.garden > 0 ? <Badge count={counts.garden} size="small" style={{ marginLeft: 8 }} /> : null}</span>
+                    : item.label,
+              }))}
+              onClick={({ key }) => {
+                const target = NAV.find((item) => item.key === key);
+                if (target !== undefined) navigate(target.to);
+              }}
             />
-          </form>
-          <label className="appearance-picker">
-            <span className="visually-hidden">外观</span>
-            <select value={appearance} onChange={(event) => setAppearance(event.target.value as Appearance)}>
-              <option value="auto">外观 · 跟随系统</option>
-              <option value="light">外观 · 浅色</option>
-              <option value="dark">外观 · 深色</option>
-            </select>
-          </label>
-        </header>
-        <main className="content">
-          <Outlet />
-        </main>
-      </div>
-    </div>
+          </Layout.Sider>
+          <Layout style={{ height: '100vh', minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <Layout.Header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 28px', height: 72, lineHeight: 'normal', background: 'var(--ant-color-bg-container, #fff)', borderBottom: '1px solid var(--ant-color-border-secondary, rgba(0,0,0,.06))' }}>
+              <div>
+                <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>{title}</h1>
+                <Breadcrumb items={crumb.map((part) => ({ title: part }))} style={{ marginTop: 2, fontSize: 11 }} />
+              </div>
+              <div style={{ flex: 1 }} />
+              <Input.Search
+                placeholder="搜索记忆…"
+                allowClear
+                style={{ width: 320, maxWidth: '38vw' }}
+                value={searchText}
+                onChange={(event) => setSearchText(event.target.value)}
+                onSearch={(value) => {
+                  const q = value.trim();
+                  if (q !== '') navigate(`/search?q=${encodeURIComponent(q)}`);
+                }}
+              />
+              <ThemePicker />
+            </Layout.Header>
+            {/* margin→padding：滚动容器全宽贴窗口右缘，滚动条出现在最右侧，内边距保持内容呼吸感 */}
+            <Layout.Content style={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', padding: 28 }}>
+              <Outlet />
+            </Layout.Content>
+          </Layout>
+        </Layout>
+      </OverlayProvider>
+    </NavCountsContext.Provider>
   );
 }
+
+export type { ReactNode };
